@@ -282,10 +282,15 @@ export class MetaAdsService {
       const t = a.targeting ?? {};
       const spend = Number(ins?.spend ?? 0);
       const mensagens = this.action(ins?.actions, 'onsite_conversion.total_messaging_connection');
+      const cliquesLink = this.linkClicks(ins?.actions);
       const compras = this.purchases(ins?.actions);
       const valorCompras = this.purchaseValue(ins?.action_values);
       const engajamentos = this.engagements(ins?.actions);
       const visualizacoesPagina = this.landingPageViews(ins?.actions);
+      // Mesmo fallback do nível de campanha: sem mensagem real no período,
+      // usa cliques no link como "conversão" do conjunto.
+      const temMensagem = mensagens > 0;
+      const conversoesPrincipais = temMensagem ? mensagens : cliquesLink;
       return {
         id: a.id,
         nome: a.name,
@@ -309,7 +314,10 @@ export class MetaAdsService {
         frequencia: Number(ins?.frequency ?? 0).toFixed(2),
         visualizacoes_pagina: visualizacoesPagina,
         mensagens,
-        custo_por_mensagem: mensagens > 0 ? `R$ ${(spend / mensagens).toFixed(2)}` : 'Sem conversões',
+        cliques_link: cliquesLink,
+        conversoes: conversoesPrincipais,
+        conversoes_tipo: temMensagem ? 'mensagens' : 'cliques_link',
+        custo_por_conversao: conversoesPrincipais > 0 ? `R$ ${(spend / conversoesPrincipais).toFixed(2)}` : 'Sem conversões',
         compras,
         valor_compras: `R$ ${valorCompras.toFixed(2)}`,
         roas: spend > 0 ? Number((valorCompras / spend).toFixed(2)) : 0,
@@ -344,6 +352,24 @@ export class MetaAdsService {
     const iMap = new Map<string, any>();
     for (const ins of insightsData.data ?? []) iMap.set(ins.ad_id, ins);
 
+    // Pra vídeo, thumbnail_url/image_url só trazem a capa estática — o preview
+    // em tamanho grande (hover) precisa do vídeo de verdade, que só vem
+    // buscando o próprio objeto de vídeo (`source` = URL do mp4 jogável).
+    // Uma chamada extra por vídeo, mas a lista só carrega quando o conjunto
+    // é expandido (poucos anúncios por vez), então o custo é baixo.
+    const videoIds: string[] = Array.from(new Set(
+      (adsData.data ?? [])
+        .map((ad: any) => ad.creative?.object_story_spec?.video_data?.video_id)
+        .filter(Boolean),
+    ));
+    const videoMap = new Map<string, any>();
+    if (videoIds.length) {
+      const results = await Promise.all(
+        videoIds.map(vid => this.get<any>(token, `/${vid}`, { fields: 'source,picture' }).catch(() => null)),
+      );
+      videoIds.forEach((vid, i) => { if (results[i]) videoMap.set(vid, results[i]); });
+    }
+
     return (adsData.data ?? []).map((ad: any) => {
       const ins = iMap.get(ad.id);
       const cr = ad.creative ?? {};
@@ -352,18 +378,25 @@ export class MetaAdsService {
       // dentro do object_story_spec tem sua própria imagem de capa como
       // segunda fonte. Presença de video_data também é o sinal de "é vídeo".
       const isVideo = !!spec.video_data;
+      const videoInfo = isVideo ? videoMap.get(spec.video_data.video_id) : null;
       const spend = Number(ins?.spend ?? 0);
       const mensagens = this.action(ins?.actions, 'onsite_conversion.total_messaging_connection');
+      const cliquesLink = this.linkClicks(ins?.actions);
       const compras = this.purchases(ins?.actions);
       const valorCompras = this.purchaseValue(ins?.action_values);
       const engajamentos = this.engagements(ins?.actions);
       const visualizacoesPagina = this.landingPageViews(ins?.actions);
+      const temMensagem = mensagens > 0;
+      const conversoesPrincipais = temMensagem ? mensagens : cliquesLink;
       return {
         id: ad.id,
         nome: ad.name,
         status: ad.status,
         criativo: {
           thumbnail: cr.thumbnail_url ?? cr.image_url ?? spec.video_data?.image_url ?? null,
+          // Preview grande pro hover: vídeo jogável (mp4) quando é vídeo,
+          // imagem em resolução maior (image_url) quando é estática.
+          preview: isVideo ? (videoInfo?.source ?? null) : (cr.image_url ?? cr.thumbnail_url ?? null),
           tipo: isVideo ? 'video' : 'imagem',
           titulo: cr.title ?? null,
           texto: cr.body ?? null,
@@ -376,7 +409,10 @@ export class MetaAdsService {
         alcance: Number(ins?.reach ?? 0),
         visualizacoes_pagina: visualizacoesPagina,
         mensagens,
-        custo_por_mensagem: mensagens > 0 ? `R$ ${(spend / mensagens).toFixed(2)}` : 'Sem conversões',
+        cliques_link: cliquesLink,
+        conversoes: conversoesPrincipais,
+        conversoes_tipo: temMensagem ? 'mensagens' : 'cliques_link',
+        custo_por_conversao: conversoesPrincipais > 0 ? `R$ ${(spend / conversoesPrincipais).toFixed(2)}` : 'Sem conversões',
         compras,
         valor_compras: `R$ ${valorCompras.toFixed(2)}`,
         roas: spend > 0 ? Number((valorCompras / spend).toFixed(2)) : 0,
