@@ -66,6 +66,11 @@ export class MetaAdsService {
   private landingPageViews(actions: any[] | undefined): number {
     return this.action(actions, 'landing_page_view') || this.action(actions, 'omni_landing_page_view');
   }
+  /** Cliques no link do anúncio — usado como "conversão" de fallback em campanhas de
+   * Leads/Tráfego que levam pra um site com formulário (sem WhatsApp/Messenger). */
+  private linkClicks(actions: any[] | undefined): number {
+    return this.action(actions, 'link_click');
+  }
 
   private allActions(actions: any[] | undefined) {
     if (!actions?.length) return [];
@@ -120,6 +125,12 @@ export class MetaAdsService {
     const clicks = Number(r.clicks ?? 0);
     const impr = Number(r.impressions ?? 0);
     const mensagens = this.action(r.actions, 'onsite_conversion.total_messaging_connection');
+    const cliquesLink = this.linkClicks(r.actions);
+    // Nem toda campanha de Leads usa WhatsApp/Messenger — quando não há
+    // mensagem nenhuma no período, mostra cliques no link (quem de fato foi
+    // pro site) em vez de "0 mensagens", que é enganoso pra campanha de formulário.
+    const temMensagem = mensagens > 0;
+    const principal = temMensagem ? mensagens : cliquesLink;
     return {
       periodo: dateRange,
       impressoes: impr,
@@ -130,9 +141,11 @@ export class MetaAdsService {
       alcance: Number(r.reach ?? 0),
       frequencia: Number(r.frequency ?? 0).toFixed(2),
       mensagens,
-      conversoes: mensagens,
-      custo_por_conversao: mensagens > 0 ? `R$ ${(spend / mensagens).toFixed(2)}` : 'Sem conversões',
-      taxa_conversao: clicks > 0 ? `${((mensagens / clicks) * 100).toFixed(2)}%` : '0.00%',
+      cliques_link: cliquesLink,
+      conversoes: principal,
+      conversoes_tipo: temMensagem ? 'mensagens' : 'cliques_link',
+      custo_por_conversao: principal > 0 ? `R$ ${(spend / principal).toFixed(2)}` : 'Sem conversões',
+      taxa_conversao: clicks > 0 ? `${((principal / clicks) * 100).toFixed(2)}%` : '0.00%',
     };
   }
 
@@ -167,15 +180,25 @@ export class MetaAdsService {
       const clicks = Number(ins?.clicks ?? 0);
       const objetivo = OBJ[c.objective] ?? c.objective ?? 'N/A';
       const mensagens = this.action(ins?.actions, 'onsite_conversion.total_messaging_connection');
+      const cliquesLink = this.linkClicks(ins?.actions);
       const compras = this.purchases(ins?.actions);
       const valorCompras = this.purchaseValue(ins?.action_values);
       const engajamentos = this.engagements(ins?.actions);
 
       // "Conversão principal" muda com o objetivo — pra Vendas é compra, pra
-      // Engajamento é engajamento, resto (Leads/Mensagens e afins) é mensagem.
+      // Engajamento é engajamento. Pra Leads e afins, tenta mensagem (WhatsApp/
+      // Messenger) primeiro; se a campanha não usa isso (ex: leva pra um site
+      // com formulário), cai pra cliques no link — melhor que mostrar "0
+      // mensagens" numa campanha que nunca teve a intenção de gerar mensagem.
       // As métricas completas (compras/valor/roas/engajamentos) sempre vêm
       // no objeto, independente disso — isso aqui só decide o resumo padrão.
-      const principal = objetivo === 'Vendas' ? compras : objetivo === 'Engajamento' ? engajamentos : mensagens;
+      const temMensagem = mensagens > 0;
+      const principal = objetivo === 'Vendas' ? compras
+        : objetivo === 'Engajamento' ? engajamentos
+        : temMensagem ? mensagens : cliquesLink;
+      const principalTipo = objetivo === 'Vendas' ? 'compras'
+        : objetivo === 'Engajamento' ? 'engajamento'
+        : temMensagem ? 'mensagens' : 'cliques_link';
 
       return {
         id: c.id,
@@ -193,6 +216,7 @@ export class MetaAdsService {
         alcance: Number(ins?.reach ?? 0),
         visualizacoes_pagina: this.landingPageViews(ins?.actions),
         mensagens,
+        cliques_link: cliquesLink,
         compras,
         valor_compras: `R$ ${valorCompras.toFixed(2)}`,
         roas: spend > 0 ? Number((valorCompras / spend).toFixed(2)) : 0,
@@ -200,6 +224,7 @@ export class MetaAdsService {
         engajamentos,
         custo_por_engajamento: engajamentos > 0 ? `R$ ${(spend / engajamentos).toFixed(2)}` : 'Sem engajamento',
         conversoes: principal,
+        conversoes_tipo: principalTipo,
         custo_por_conversao: principal > 0 ? `R$ ${(spend / principal).toFixed(2)}` : 'Sem conversões',
         taxa_conversao: clicks > 0 ? `${((principal / clicks) * 100).toFixed(2)}%` : '0.00%',
       };
