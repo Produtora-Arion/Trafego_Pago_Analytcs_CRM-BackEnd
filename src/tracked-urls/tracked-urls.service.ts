@@ -789,6 +789,14 @@ export class TrackedUrlsService {
     return rows.map(r => ({ date: r.date, label: titleCase(r.labelKey), total: Number(r.total) }));
   }
 
+  /** Só a contagem de envios no período (sem os dados enviados) — usada no resumo do site para o cliente. */
+  async countSubmissions(id: number, from?: string, to?: string): Promise<number> {
+    const qb = this.submissionRepo.createQueryBuilder('s').where('s.trackedUrlId = :id', { id });
+    if (from) qb.andWhere('s.date >= :from', { from });
+    if (to) qb.andWhere('s.date <= :to', { to });
+    return qb.getCount();
+  }
+
   async getSubmissions(id: number, from?: string, to?: string): Promise<{ id: number; data: any; createdAt: Date }[]> {
     const qb = this.submissionRepo
       .createQueryBuilder('s')

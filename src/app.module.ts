@@ -29,6 +29,7 @@ import { HotmartSale } from './hotmart/hotmart-sale.entity';
 import { ReportsModule } from './reports/reports.module';
 import { MonthlyReport } from './reports/monthly-report.entity';
 import { ReportCampaignSelection } from './reports/report-campaign-selection.entity';
+import { EstudioModule } from './estudio/estudio.module';
 
 @Module({
   imports: [
@@ -64,6 +65,7 @@ import { ReportCampaignSelection } from './reports/report-campaign-selection.ent
     AuthModule,
     HotmartModule,
     ReportsModule,
+    EstudioModule,
   ],
   controllers: [HealthController],
   providers: [
