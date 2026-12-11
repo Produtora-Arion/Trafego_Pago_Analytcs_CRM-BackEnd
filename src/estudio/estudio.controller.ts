@@ -1,0 +1,144 @@
+import { Body, Controller, Get, NotFoundException, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { AdminOnlyGuard, AuthUser, SupabaseAuthGuard } from '../auth/supabase-auth.guard';
+import { EstudioColetaService } from './estudio-coleta.service';
+import { AvaliarDto, VinculoDto } from './estudio.dto';
+import { EstudioService } from './estudio.service';
+
+function isAdmin(req: any): boolean {
+  return (req.user as AuthUser | undefined)?.role === 'admin';
+}
+
+/** customerId efetivo: o cliente logado só enxerga o próprio (o guard já barra um id diferente). */
+function tenant(req: any, pedido: string): string {
+  const u = req.user as AuthUser | undefined;
+  return u && u.role !== 'admin' ? String(u.customerId ?? '') : pedido;
+}
+
+/**
+ * Estúdio de Criativos dentro do site, por cliente. Admin vê tudo (inclusive o que
+ * ainda não foi aprovado); o cliente vê só as peças e postagens aprovadas e avalia cada uma.
+ */
+@Controller('estudio')
+@UseGuards(SupabaseAuthGuard)
+export class EstudioController {
+  constructor(
+    private readonly estudio: EstudioService,
+    private readonly coleta: EstudioColetaService,
+  ) {}
+
+  @Get(':customerId')
+  resumo(@Param('customerId') customerId: string, @Req() req: any) {
+    return this.estudio.resumo(tenant(req, customerId));
+  }
+
+  @Get(':customerId/criativos')
+  criativos(@Param('customerId') customerId: string, @Req() req: any) {
+    return this.estudio.criativos(tenant(req, customerId), !isAdmin(req));
+  }
+
+  @Get(':customerId/postagens')
+  postagens(@Param('customerId') customerId: string, @Req() req: any) {
+    return this.estudio.postagens(tenant(req, customerId), !isAdmin(req));
+  }
+
+  @Get(':customerId/instagram')
+  instagram(@Param('customerId') customerId: string, @Req() req: any) {
+    return this.estudio.instagram(tenant(req, customerId));
+  }
+
+  @Get(':customerId/radar')
+  radar(@Param('customerId') customerId: string, @Req() req: any) {
+    return this.estudio.radar(tenant(req, customerId));
+  }
+
+  /**
+   * O cliente aprova, pede ajuste ou recusa uma peça ou postagem, com um comentário.
+   * O admin pode registrar a resposta que o cliente deu por fora (fica marcada como da equipe).
+   */
+  @Post(':customerId/avaliacoes')
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  avaliar(@Param('customerId') customerId: string, @Body() dto: AvaliarDto, @Req() req: any) {
+    const u = req.user as AuthUser | undefined;
+    return this.estudio.avaliar(tenant(req, customerId), dto, { admin: isAdmin(req), email: u?.email ?? null });
+  }
+
+  /** Coleta semanal do servidor (Instagram, perfis do nicho e Radar): situação e última rodada. */
+  @Get(':customerId/coleta')
+  @UseGuards(AdminOnlyGuard)
+  situacaoColeta(@Param('customerId') customerId: string) {
+    return this.coleta.situacao(customerId);
+  }
+
+  /** Roda a coleta agora, sem esperar a segunda-feira (em segundo plano; o site acompanha pela rota acima). */
+  @Post(':customerId/coleta')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 6, ttl: 60000 } })
+  async atualizarColeta(@Param('customerId') customerId: string) {
+    if (!(await this.estudio.clienteDo(customerId))) {
+      throw new NotFoundException('Este cliente ainda não está ligado a uma pasta do Estúdio de Criativos.');
+    }
+    void this.coleta.atualizar(customerId, 'manual').catch(() => undefined);
+    return this.coleta.situacao(customerId);
+  }
+
+  /** Liga este cliente a uma pasta do Estúdio (slug vazio desliga). */
+  @Post(':customerId/vinculo')
+  @UseGuards(AdminOnlyGuard)
+  vincular(@Param('customerId') customerId: string, @Body() dto: VinculoDto) {
+    return this.estudio.vincular(customerId, dto.slug);
+  }
+}
+
+/** As pastas de cliente do Estúdio (para ligar um cliente do painel a uma delas). Só admin. */
+@Controller('estudio-pastas')
+@UseGuards(SupabaseAuthGuard, AdminOnlyGuard)
+export class EstudioPastasController {
+  constructor(private readonly estudio: EstudioService) {}
+
+  @Get()
+  pastas() {
+    return this.estudio.pastas();
+  }
+}
+
+/** Análises que não dependem do Estúdio (dados do próprio CRM). */
+@Controller('analises')
+@UseGuards(SupabaseAuthGuard)
+export class AnalisesController {
+  constructor(private readonly estudio: EstudioService) {}
+
+  /** Site e páginas: acessos, cliques e formulários das URLs monitoradas (só contagens). */
+  @Get(':customerId/paginas')
+  paginas(@Param('customerId') customerId: string, @Query('dias') dias: string, @Req() req: any) {
+    return this.estudio.paginas(tenant(req, customerId), Number(dias) || 28);
+  }
+}
+
+/**
+ * Imagens do Estúdio por endereço assinado (o <img> não manda o token de login).
+ * Sem guard de login de propósito: quem vale é a assinatura, que só sai das rotas
+ * acima (com login e isolamento por cliente) e vence em 6 horas.
+ */
+@Controller('estudio-arquivo')
+export class EstudioArquivoController {
+  constructor(private readonly estudio: EstudioService) {}
+
+  @Get()
+  // Uma tela de criativos carrega dezenas de miniaturas de uma vez.
+  @Throttle({ default: { limit: 600, ttl: 60000 } })
+  async arquivo(@Query() q: any, @Res() res: any) {
+    const arq = await this.estudio.arquivoAssinado(q);
+    if (!arq) {
+      res.status(404).set('Cache-Control', 'no-store').type('text/plain').send('Arquivo não encontrado ou link vencido.');
+      return;
+    }
+    res.set({
+      'Content-Type': arq.tipo,
+      'Cache-Control': 'private, max-age=3600',
+      // O helmet põe same-origin por padrão; a imagem é mostrada no site (outro domínio).
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+    });
+    res.send(arq.dados);
+  }
+}
