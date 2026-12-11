@@ -18,9 +18,13 @@ function tenant(req: any, pedido: string): string {
 /**
  * Estúdio de Criativos dentro do site, por cliente. Admin vê tudo (inclusive o que
  * ainda não foi aprovado); o cliente vê só as peças e postagens aprovadas e avalia cada uma.
+ *
+ * Por enquanto só o admin acessa: no painel, o cliente vê apenas campanhas, CRM e relatórios.
+ * Para liberar ao cliente, tire o AdminOnlyGuard da classe (aqui e em AnalisesController) e
+ * acrescente a tela em src/components/painel/acesso.ts (frontend).
  */
 @Controller('estudio')
-@UseGuards(SupabaseAuthGuard)
+@UseGuards(SupabaseAuthGuard, AdminOnlyGuard)
 export class EstudioController {
   constructor(
     private readonly estudio: EstudioService,
@@ -104,7 +108,7 @@ export class EstudioPastasController {
 
 /** Análises que não dependem do Estúdio (dados do próprio CRM). */
 @Controller('analises')
-@UseGuards(SupabaseAuthGuard)
+@UseGuards(SupabaseAuthGuard, AdminOnlyGuard)
 export class AnalisesController {
   constructor(private readonly estudio: EstudioService) {}
 

@@ -7,15 +7,16 @@ O módulo `src/estudio` lê a pasta **Estúdio de Criativos** do Google Drive (s
 
 | Endpoint | Quem | O que faz |
 |---|---|---|
-| `GET /estudio/:customerId` (e `/criativos`, `/postagens`, `/instagram`, `/radar`) | admin e o próprio cliente | resumo, peças, postagens, números do Instagram e radar de conteúdo |
-| `POST /estudio/:customerId/avaliacoes` | admin e o próprio cliente | grava a resposta a uma peça ou postagem: aprovado, ajuste ou recusado, com comentário |
+| `GET /estudio/:customerId` (e `/criativos`, `/postagens`, `/instagram`, `/radar`) | admin | resumo, peças, postagens, números do Instagram e radar de conteúdo |
+| `POST /estudio/:customerId/avaliacoes` | admin | grava a resposta a uma peça ou postagem: aprovado, ajuste ou recusado, com comentário |
 | `GET` e `POST /estudio/:customerId/coleta` | admin | como está a coleta semanal e "Atualizar agora" |
 | `GET /estudio-pastas` e `POST /estudio/:customerId/vinculo` | admin | escolher qual pasta do Estúdio é a deste cliente |
-| `GET /analises/:customerId/paginas?dias=28` | admin e o próprio cliente | acessos, cliques e formulários das URLs monitoradas (só números) |
+| `GET /analises/:customerId/paginas?dias=28` | admin | acessos, cliques e formulários das URLs monitoradas (só números) |
 | `GET /estudio-arquivo?...` | link assinado | imagens, por um link que vale 6 h (sem login) |
 
-Quem entra com papel `client` só acessa o próprio `customerId`, só recebe as peças e postagens aprovadas no
-Estúdio e só responde sobre elas.
+Por enquanto só o admin acessa este módulo (o cliente vê no painel apenas campanhas, CRM e relatórios). As regras do
+papel `client` já estão prontas para quando for liberado: só o próprio `customerId`, só as peças e postagens aprovadas
+no Estúdio, e só responde sobre elas. Para liberar, ver o comentário em `src/estudio/estudio.controller.ts`.
 
 ### Qual pasta é de qual cliente
 
