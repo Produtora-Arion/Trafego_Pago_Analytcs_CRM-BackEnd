@@ -43,8 +43,8 @@ precisa de acesso à Página e ao Instagram do cliente.
 
 ### Banco
 
-As tabelas são criadas sozinhas no primeiro uso: `estudio_avaliacoes`, `estudio_coletas`, `estudio_midias` e
-`estudio_vinculos`. Têm RLS ligado e nenhuma política: só o servidor lê e grava.
+As tabelas são criadas sozinhas no primeiro uso: `estudio_avaliacoes`, `estudio_coletas`, `estudio_midias`,
+`estudio_vinculos` e `estudio_trabalhos`. Têm RLS ligado e nenhuma política: só o servidor lê e grava.
 
 ### Variáveis
 
@@ -57,8 +57,30 @@ As tabelas são criadas sozinhas no primeiro uso: `estudio_avaliacoes`, `estudio
 | `ESTUDIO_URL_SECRET` | opcional: segredo dos links de imagem (sem ele, usa o `SUPABASE_SECRET_KEY`) |
 | `ESTUDIO_CLAUDE_MODELO` | opcional: modelo do Radar (padrão `claude-opus-5-5`) |
 | `ESTUDIO_COLETA_AUTOMATICA` | opcional: `false` desliga a coleta semanal no Render; `true` liga fora dele |
+| `ESTUDIO_GOOGLE_CLIENT_ID` e `ESTUDIO_GOOGLE_CLIENT_SECRET` | cliente OAuth "Aplicativo da Web" do Google Cloud, para o Estúdio completo gravar no Drive (sem eles, usa `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`). URI de redirecionamento: `https://<api>/estudio-drive/retorno` |
+| `ESTUDIO_TRABALHADOR_TOKEN` | segredo (48+ caracteres) que o computador do estúdio usa para pegar a fila; o mesmo vai em `Criativos/painel/config.json › portal.token` |
 
 Sem Drive nem `ESTUDIO_DIR`, o painel mostra que o Estúdio ainda não está ligado (com as instruções, só para o admin).
+
+### Estúdio completo no site (criar e editar, só admin) · desde 14/12/2026
+
+O painel local do Estúdio (`Criativos/painel`) roda também dentro do site, por cliente: a página Estúdio de
+criativos › "Estúdio completo" abre as mesmas telas (frontend `public/estudio-app/`) e elas falam com
+`/estudio-app/:customerId/api/...` (`estudio-app.controller.ts` + `estudio-app.service.ts`, o `servidor.mjs` portado
+rota por rota). Cada rota confere o slug contra o vínculo do customerId: um cliente nunca abre a pasta de outro.
+
+- **Gravar no Drive**: a conta de serviço só lê (não tem espaço para criar arquivo num Drive pessoal). Em Conexões ›
+  Estúdio de Criativos › "Conectar Google Drive", o admin entra com a conta dona da pasta; o refresh token fica
+  cifrado (AES-256-GCM, `META_TOKEN_ENCRYPTION_KEY`) em `estudio_coletas` (`_estudio`/`drive-oauth`). Sem isso, só leitura.
+- **Fila do computador do estúdio** (tabela `estudio_trabalhos`): render, prévias dos modelos, coletores e o Claude Code
+  (ajustes e radar) viram pedido. O painel local (`Criativos/painel/trabalhador.mjs`) pega em
+  `POST /estudio-trabalhador/pegar` e conta o andamento em `POST /estudio-trabalhador/:id/andamento`, com
+  `Authorization: Bearer <ESTUDIO_TRABALHADOR_TOKEN>`. Antes de rodar, ele espera o Google Drive do computador baixar os
+  arquivos do pedido (md5). Um pedido por cliente por vez; sem aviso há 15 min, o pedido vira erro.
+- **Arquivos grandes**: `/estudio-arquivo` serve vídeo e PDF em partes (Range, 206); o envio de arquivo é cru
+  (`application/octet-stream`, nome no cabeçalho `x-nome`) e vai direto para o Drive, até 500 MB.
+- Mudou uma rota ou um formato em `Criativos/painel/servidor.mjs`? Ajustar `estudio-app.*` também. O catálogo de
+  modelos e formatos (`estudio-catalogo-dados.ts`) sai de `node Criativos/scripts/exportar-catalogo.mjs`.
 
 ### Testes
 

@@ -131,8 +131,9 @@ export class EstudioArquivoController {
   @Get()
   // Uma tela de criativos carrega dezenas de miniaturas de uma vez.
   @Throttle({ default: { limit: 600, ttl: 60000 } })
-  async arquivo(@Query() q: any, @Res() res: any) {
-    const arq = await this.estudio.arquivoAssinado(q);
+  async arquivo(@Query() q: any, @Req() req: any, @Res() res: any) {
+    const faixa = typeof req.headers?.range === 'string' ? req.headers.range : undefined;
+    const arq = await this.estudio.arquivoAssinado(q, faixa);
     if (!arq) {
       res.status(404).set('Cache-Control', 'no-store').type('text/plain').send('Arquivo não encontrado ou link vencido.');
       return;
@@ -142,7 +143,24 @@ export class EstudioArquivoController {
       'Cache-Control': 'private, max-age=3600',
       // O helmet põe same-origin por padrão; a imagem é mostrada no site (outro domínio).
       'Cross-Origin-Resource-Policy': 'cross-origin',
+      'X-Content-Type-Options': 'nosniff',
     });
-    res.send(arq.dados);
+    // SVG aberto direto no navegador não roda script.
+    if (arq.tipo === 'image/svg+xml') res.set('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+    if ('dados' in arq) {
+      res.send(arq.dados);
+      return;
+    }
+    // Vídeo, PDF e arquivo grande: em partes (o player pede faixas de bytes).
+    const { corpo, tamanho, faixa: f } = arq.aberto;
+    res.set('Accept-Ranges', 'bytes');
+    if (f) {
+      res.status(206).set({ 'Content-Range': `bytes ${f.ini}-${f.fim}/${tamanho}`, 'Content-Length': String(f.fim - f.ini + 1) });
+    } else {
+      res.status(200).set('Content-Length', String(tamanho));
+    }
+    corpo.on('error', () => res.destroy());
+    req.on('close', () => corpo.destroy());
+    corpo.pipe(res);
   }
 }

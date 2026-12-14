@@ -249,7 +249,7 @@ describe('Estúdio: avaliação do cliente (pasta local de teste)', () => {
     const url = new URL(r.dados.posts[0].miniatura, 'http://api.local');
     const q = Object.fromEntries(url.searchParams.entries());
     const arq = await estudio.arquivoAssinado(q);
-    expect(arq?.dados.toString()).toBe('jpeg');
+    expect((arq as any)?.dados.toString()).toBe('jpeg');
     // Outro cliente não consegue usar o endereço (a assinatura inclui o cliente).
     expect(await estudio.arquivoAssinado({ ...q, c: '222' })).toBeNull();
   });

@@ -39,8 +39,9 @@ async function bootstrap() {
       // próprio Access-Control-Allow-Origin nos handlers.
       origin: (origin, cb) => cb(null, !origin || allowed.includes(origin)),
       credentials: true,
-      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key'],
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      // x-nome: nome do arquivo enviado pelo Estúdio de Criativos do site (envio cru).
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-nome'],
     });
 
     const port = process.env.PORT || 3001;
