@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@ne
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { CrmStagesService } from '../crm-stages/crm-stages.service';
+import { CrmBoardsService } from '../crm-stages/crm-boards.service';
 import { LeadsService } from '../leads/leads.service';
 import { WebhookConfigService } from '../webhook-config/webhook-config.service';
 import { CrmStage } from '../crm-stages/crm-stage.entity';
@@ -31,8 +32,14 @@ const TABELAS = [
      ultima timestamptz not null,
      situacao text not null,
      detalhe text not null default '',
-     etapa_id integer)`,
+     formularios jsonb not null default '[]')`,
   `alter table meta_lead_sync enable row level security`,
+  `create table if not exists meta_lead_etapas (
+     customer_id text not null,
+     board_id integer not null default 0,
+     etapa_id integer not null,
+     primary key (customer_id, board_id))`,
+  `alter table meta_lead_etapas enable row level security`,
 ];
 
 export type SituacaoSync = 'ok' | 'sem_token' | 'sem_permissao' | 'sem_pagina' | 'varias_paginas' | 'erro';
@@ -66,6 +73,7 @@ export class MetaLeadsService implements OnApplicationBootstrap, OnModuleDestroy
     private readonly ds: DataSource,
     private readonly leads: LeadsService,
     private readonly crmStages: CrmStagesService,
+    private readonly crmBoards: CrmBoardsService,
     private readonly webhookConfig: WebhookConfigService,
   ) {
     // Ligada no Render; em desenvolvimento só com META_LEADS_AUTOMATICO=true, pra não importar da máquina local.
@@ -114,13 +122,14 @@ export class MetaLeadsService implements OnApplicationBootstrap, OnModuleDestroy
   async situacao(customerId: string) {
     await this.pronto();
     const [sync] = await this.ds.query(
-      `select situacao, detalhe, ultima from meta_lead_sync where customer_id = $1`, [customerId]);
+      `select situacao, detalhe, ultima, formularios from meta_lead_sync where customer_id = $1`, [customerId]);
     const [total] = await this.ds.query(
       `select count(*)::int as total, max(criado_meta) as ultimo_lead from meta_lead_imports
         where customer_id = $1 and lead_id is not null`, [customerId]);
     return {
       situacao: (sync?.situacao as SituacaoSync) ?? null,
       detalhe: sync?.detalhe ?? '',
+      formularios: (sync?.formularios ?? []) as { id: string; nome: string; ativo: boolean }[],
       ultimaVerificacao: sync?.ultima ? new Date(sync.ultima).toISOString() : null,
       total: total?.total ?? 0,
       ultimoLead: total?.ultimo_lead ? new Date(total.ultimo_lead).toISOString() : null,
@@ -164,13 +173,18 @@ export class MetaLeadsService implements OnApplicationBootstrap, OnModuleDestroy
     const tokenPagina = paginas[0].access_token ?? accessToken;
 
     const desde = await this.desde(customerId);
-    let etapa: CrmStage | null = null;
-    const formularios = await this.listar<{ id: string; name?: string; questions?: PerguntaMeta[] }>(
-      `/${paginas[0].id}/leadgen_forms`, tokenPagina, { fields: 'id,name,questions{key,label,type}' });
+    const formularios = await this.listar<{ id: string; name?: string; status?: string; questions?: PerguntaMeta[] }>(
+      `/${paginas[0].id}/leadgen_forms`, tokenPagina, { fields: 'id,name,status,questions{key,label,type}' });
+    // A tela de Conexões mostra esta lista para escolher o CRM de cada formulário.
+    await this.ds.query(
+      `insert into meta_lead_sync (customer_id, ultima, situacao, formularios) values ($1, now(), 'ok', $2)
+       on conflict (customer_id) do update set formularios = excluded.formularios`,
+      [customerId, JSON.stringify(formularios.map((f) => ({ id: f.id, nome: f.name ?? f.id, ativo: f.status === 'ACTIVE' })))]);
 
     const r: ResultadoSync = { situacao: 'ok', detalhe: '', novos: 0, atualizados: 0, falhas: 0 };
     let semContato = 0;
     for (const formulario of formularios) {
+      let etapa: CrmStage | null = null;
       const leads = await this.listar<LeadMeta>(`/${formulario.id}/leads`, tokenPagina, {
         fields: 'id,created_time,ad_name,adset_name,campaign_id,campaign_name,platform,is_organic,field_data',
         filtering: JSON.stringify([{ field: 'time_created', operator: 'GREATER_THAN', value: Math.floor(desde.getTime() / 1000) }]),
@@ -181,9 +195,9 @@ export class MetaLeadsService implements OnApplicationBootstrap, OnModuleDestroy
         if (!m.phone && !m.email) { semContato += 1; continue; }
         if (!(await this.reservar(customerId, formulario.id, bruto))) continue;
         try {
-          if (m.phone) m.phone = (await this.leads.telefoneExistente(customerId, variantesTelefone(m.phone))) ?? m.phone;
+          etapa ??= await this.etapaDeEntrada(customerId, await this.crmBoards.destino(customerId, 'meta_form', formulario.id));
+          if (m.phone) m.phone = (await this.leads.telefoneExistente(customerId, etapa.id, variantesTelefone(m.phone))) ?? m.phone;
           const { extras, ...campos } = m;
-          etapa ??= await this.etapaDeEntrada(customerId);
           const { lead, isNew } = await this.leads.upsertFromWebhook(
             { customerId, status: etapa.label, stageId: etapa.id, ...campos, extraData: JSON.stringify(extras) },
             { firstContactAt: new Date(bruto.created_time) },
@@ -205,21 +219,22 @@ export class MetaLeadsService implements OnApplicationBootstrap, OnModuleDestroy
   }
 
   /**
-   * Coluna onde o lead entra: a marcada como "recebe leads novos"; sem marcação, a coluna própria do
+   * Coluna onde o lead entra, no CRM ligado ao formulário: a marcada como "recebe leads novos"; sem marcação, a coluna própria do
    * formulário (guardada pelo id, pra renomear no board não criar outra). Nunca cai na primeira coluna
    * por acaso — no CRM da Fabi ela é da Hotmart.
    */
-  private async etapaDeEntrada(customerId: string): Promise<CrmStage> {
-    const etapas = await this.crmStages.findAll(customerId);
+  private async etapaDeEntrada(customerId: string, crm: number | null): Promise<CrmStage> {
+    const etapas = await this.crmStages.findAll(customerId, crm);
     const marcada = etapas.find((e) => e.isEntryStage);
     if (marcada) return marcada;
-    const [sync] = await this.ds.query(`select etapa_id from meta_lead_sync where customer_id = $1`, [customerId]);
-    const guardada = etapas.find((e) => e.id === sync?.etapa_id) ?? etapas.find((e) => e.label === ETAPA_FORMULARIO.label);
-    const etapa = guardada ?? await this.crmStages.createFirst(customerId, ETAPA_FORMULARIO.label, ETAPA_FORMULARIO.color);
+    const [propria] = await this.ds.query(
+      `select etapa_id from meta_lead_etapas where customer_id = $1 and board_id = $2`, [customerId, crm ?? 0]);
+    const guardada = etapas.find((e) => e.id === propria?.etapa_id) ?? etapas.find((e) => e.label === ETAPA_FORMULARIO.label);
+    const etapa = guardada ?? await this.crmStages.createFirst(customerId, ETAPA_FORMULARIO.label, ETAPA_FORMULARIO.color, crm);
     await this.ds.query(
-      `insert into meta_lead_sync (customer_id, ultima, situacao, etapa_id) values ($1, now(), 'ok', $2)
-       on conflict (customer_id) do update set etapa_id = excluded.etapa_id`,
-      [customerId, etapa.id],
+      `insert into meta_lead_etapas (customer_id, board_id, etapa_id) values ($1, $2, $3)
+       on conflict (customer_id, board_id) do update set etapa_id = excluded.etapa_id`,
+      [customerId, crm ?? 0, etapa.id],
     );
     return etapa;
   }

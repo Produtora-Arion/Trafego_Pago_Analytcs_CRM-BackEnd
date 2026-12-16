@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Not, Repository } from 'typeorm';
+import { IsNull, Not, Repository } from 'typeorm';
 import { randomInt } from 'crypto';
 import { CrmStage } from './crm-stage.entity';
 import { Lead } from '../leads/lead.entity';
@@ -22,8 +22,13 @@ const DEFAULT_STAGES = [
   { label: 'Perdido',        color: '#ef4444', position: 3, isEntryStage: false, kind: 'lost' as const },
 ];
 
+/** Filtro das etapas de um CRM: `null` é o principal (etapas sem `boardId`). */
+const doCrm = (customerId: string, boardId: number | null) => ({ customerId, boardId: boardId ?? IsNull() });
+
 @Injectable()
 export class CrmStagesService {
+  private readonly buscando = new Map<string, Promise<CrmStage[]>>();
+
   constructor(
     @InjectRepository(CrmStage)
     private readonly stagesRepo: Repository<CrmStage>,
@@ -31,16 +36,36 @@ export class CrmStagesService {
     private readonly leadsRepo: Repository<Lead>,
   ) {}
 
-  async findAll(customerId: string): Promise<CrmStage[]> {
+  /**
+   * Etapas de um CRM do cliente (`boardId` nulo = o principal). Chamadas simultâneas dividem a mesma busca:
+   * duas criando as etapas padrão ao mesmo tempo deixariam dois Ganho/Perdido, que não dá pra excluir.
+   */
+  findAll(customerId: string, boardId: number | null = null): Promise<CrmStage[]> {
+    const chave = `${customerId}|${boardId ?? ''}`;
+    const atual = this.buscando.get(chave);
+    if (atual) return atual;
+    const p = this.buscarOuCriar(customerId, boardId).finally(() => this.buscando.delete(chave));
+    this.buscando.set(chave, p);
+    return p;
+  }
+
+  /** Etapas de todos os CRMs do cliente, o principal primeiro — para totais (relatório, visão geral). */
+  async findAllBoards(customerId: string): Promise<CrmStage[]> {
+    await this.findAll(customerId);
+    const stages = await this.stagesRepo.find({ where: { customerId }, order: { position: 'ASC' } });
+    return stages.sort((a, b) => (a.boardId ?? 0) - (b.boardId ?? 0) || a.position - b.position);
+  }
+
+  private async buscarOuCriar(customerId: string, boardId: number | null): Promise<CrmStage[]> {
     const stages = await this.stagesRepo.find({
-      where: { customerId },
+      where: doCrm(customerId, boardId),
       order: { position: 'ASC' },
     });
 
-    // Cria etapas padrão na primeira vez que um cliente acessa o CRM
+    // Cria etapas padrão na primeira vez que o CRM é aberto
     if (stages.length === 0) {
       const created = await Promise.all(
-        DEFAULT_STAGES.map(s => this.stagesRepo.save(this.stagesRepo.create({ ...s, customerId, code: generateStageCode() }))),
+        DEFAULT_STAGES.map(s => this.stagesRepo.save(this.stagesRepo.create({ ...s, customerId, boardId, code: generateStageCode() }))),
       );
       return created.sort((a, b) => a.position - b.position);
     }
@@ -52,7 +77,7 @@ export class CrmStagesService {
       const maxPos = Math.max(...stages.map(s => s.position), -1);
       const toCreate = missingKinds.map((k, i) => {
         const def = DEFAULT_STAGES.find(s => s.kind === k)!;
-        return this.stagesRepo.create({ ...def, position: maxPos + 1 + i, customerId, code: generateStageCode() });
+        return this.stagesRepo.create({ ...def, position: maxPos + 1 + i, customerId, boardId, code: generateStageCode() });
       });
       const created = await Promise.all(toCreate.map(s => this.stagesRepo.save(s)));
       return [...stages, ...created].sort((a, b) => a.position - b.position);
@@ -74,8 +99,8 @@ export class CrmStagesService {
   }
 
   /** Etapa que recebe novos leads do webhook. Sem marcação explícita, cai na primeira por posição. */
-  async findEntryStage(customerId: string): Promise<CrmStage | null> {
-    const stages = await this.findAll(customerId);
+  async findEntryStage(customerId: string, boardId: number | null = null): Promise<CrmStage | null> {
+    const stages = await this.findAll(customerId, boardId);
     if (stages.length === 0) return null;
     return stages.find(s => s.isEntryStage) ?? stages[0];
   }
@@ -85,18 +110,19 @@ export class CrmStagesService {
     label: string,
     color: string,
     isEntryStage = false,
+    boardId: number | null = null,
   ): Promise<CrmStage> {
-    const max = await this.stagesRepo.maximum('position', { customerId }) ?? -1;
-    if (isEntryStage) await this.clearEntryStage(customerId);
-    const stage = this.stagesRepo.create({ customerId, label, color, position: (max as number) + 1, isEntryStage, code: generateStageCode() });
+    const max = await this.stagesRepo.maximum('position', doCrm(customerId, boardId)) ?? -1;
+    if (isEntryStage) await this.clearEntryStage(customerId, boardId);
+    const stage = this.stagesRepo.create({ customerId, boardId, label, color, position: (max as number) + 1, isEntryStage, code: generateStageCode() });
     return this.stagesRepo.save(stage);
   }
 
   /** Cria uma etapa no começo do board, antes da primeira. */
-  async createFirst(customerId: string, label: string, color: string): Promise<CrmStage> {
-    const stages = await this.findAll(customerId);
+  async createFirst(customerId: string, label: string, color: string, boardId: number | null = null): Promise<CrmStage> {
+    const stages = await this.findAll(customerId, boardId);
     const position = Math.min(...stages.map(s => s.position), 0) - 1;
-    const stage = this.stagesRepo.create({ customerId, label, color, position, isEntryStage: false, code: generateStageCode() });
+    const stage = this.stagesRepo.create({ customerId, boardId, label, color, position, isEntryStage: false, code: generateStageCode() });
     return this.stagesRepo.save(stage);
   }
 
@@ -125,8 +151,8 @@ export class CrmStagesService {
     if (data.label !== undefined) stage.label = data.label;
     if (data.color !== undefined) stage.color = data.color;
     if (data.isEntryStage !== undefined) {
-      // Só uma etapa de entrada por cliente — marcar esta desmarca as outras
-      if (data.isEntryStage) await this.clearEntryStage(stage.customerId, id);
+      // Só uma etapa de entrada por CRM — marcar esta desmarca as outras
+      if (data.isEntryStage) await this.clearEntryStage(stage.customerId, stage.boardId ?? null, id);
       stage.isEntryStage = data.isEntryStage;
     }
 
@@ -142,9 +168,9 @@ export class CrmStagesService {
     return saved;
   }
 
-  /** Remove a marcação de entrada de todas as etapas do cliente (exceto a informada) */
-  private async clearEntryStage(customerId: string, exceptId?: number): Promise<void> {
-    const where = exceptId ? { customerId, isEntryStage: true, id: Not(exceptId) } : { customerId, isEntryStage: true };
+  /** Remove a marcação de entrada de todas as etapas do CRM (exceto a informada) */
+  private async clearEntryStage(customerId: string, boardId: number | null, exceptId?: number): Promise<void> {
+    const where = { ...doCrm(customerId, boardId), isEntryStage: true, ...(exceptId ? { id: Not(exceptId) } : {}) };
     await this.stagesRepo.update(where, { isEntryStage: false });
   }
 

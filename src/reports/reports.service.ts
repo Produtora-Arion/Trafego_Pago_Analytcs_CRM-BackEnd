@@ -7,7 +7,10 @@ import { GoogleAdsService } from '../google-ads/google-ads.service';
 import { MetaAdsService } from '../meta-ads/meta-ads.service';
 import { WebhookConfigService } from '../webhook-config/webhook-config.service';
 import { LeadsService } from '../leads/leads.service';
+import { Lead } from '../leads/lead.entity';
+import { CrmStage } from '../crm-stages/crm-stage.entity';
 import { CrmStagesService } from '../crm-stages/crm-stages.service';
+import { CrmBoardsService } from '../crm-stages/crm-boards.service';
 import { LossReasonsService } from '../loss-reasons/loss-reasons.service';
 
 interface DailyRow {
@@ -42,6 +45,7 @@ export class ReportsService {
     private readonly webhookConfig: WebhookConfigService,
     private readonly leads: LeadsService,
     private readonly crmStages: CrmStagesService,
+    private readonly crmBoards: CrmBoardsService,
     private readonly lossReasons: LossReasonsService,
   ) {}
 
@@ -130,12 +134,18 @@ export class ReportsService {
     const totais = this.sumRows(allDaily);
 
     // 5. Dado do CRM — leads recebidos (por semana, já embutido acima), etapa final e motivo de perda.
-    const [leadsDoMes, leadsFechadosNoMes, stages, reasons] = await Promise.all([
+    const [leadsDoMes, leadsFechadosNoMes, stages, reasons, boards] = await Promise.all([
       this.leads.findInMonth(customerId, month),
       this.leads.findChangedInMonth(customerId, month),
-      this.crmStages.findAll(customerId),
+      this.crmStages.findAllBoards(customerId),
       this.lossReasons.findAll(customerId),
+      this.crmBoards.listar(customerId),
     ]);
+    // Com mais de um CRM, duas etapas podem ter o mesmo nome — o nome do CRM vai junto.
+    const rotulo = (s: CrmStage) => {
+      const crm = boards.find((b) => (b.isMain ? null : b.id) === (s.boardId ?? null));
+      return crm ? `${s.label} · ${crm.name}` : s.label;
+    };
 
     for (const semana of semanas) {
       semana.leads_recebidos = leadsDoMes.filter((l) => {
@@ -150,7 +160,7 @@ export class ReportsService {
     // etapa sem nenhum lead esse mês ainda aparece no relatório (com 0), igual ao
     // Fechamento do mês já faz com Ganho/Perdido.
     for (const s of stages) {
-      if (s.kind === 'default') porEtapa.set(s.label, 0);
+      if (s.kind === 'default') porEtapa.set(rotulo(s), 0);
     }
     const porMotivoPerda = new Map<string, number>();
     let qualificados = 0;
@@ -163,7 +173,7 @@ export class ReportsService {
       else {
         // Só as etapas "em andamento" (nem ganho nem perdido) — Ganho/Perdido já
         // têm contador próprio, não precisam aparecer de novo aqui.
-        const label = stage?.label ?? '(etapa removida)';
+        const label = stage ? rotulo(stage) : '(etapa removida)';
         porEtapa.set(label, (porEtapa.get(label) ?? 0) + 1);
       }
       if (lead.formConversionUploadedAt) qualificados++;
@@ -197,8 +207,23 @@ export class ReportsService {
     const wonStageIds = stages.filter((s) => s.kind === 'won').map((s) => s.id);
     const totalAcumuladoGanhos = await this.leads.countByStageIds(customerId, wonStageIds);
 
+    // Os números acima somam todos os CRMs; aqui, o resultado de cada um (só quando há mais de um).
+    const etapaDe = (l: Lead) => stageMap.get(l.stageId);
+    const porCrm = boards.map((b) => {
+      const doCrm = (l: Lead) => (etapaDe(l)?.boardId ?? null) === (b.isMain ? null : b.id);
+      const fechados = leadsFechadosNoMes.filter((l) => doCrm(l) && etapaDe(l)?.kind === 'won');
+      return {
+        crm: b.name,
+        leads: leadsDoMes.filter(doCrm).length,
+        ganhos: fechados.length,
+        perdidos: leadsFechadosNoMes.filter((l) => doCrm(l) && etapaDe(l)?.kind === 'lost').length,
+        receita: Number(fechados.reduce((soma, l) => soma + (l.conversionValue ?? 0), 0).toFixed(2)),
+      };
+    });
+
     const funil = {
       total_leads: leadsDoMes.length,
+      por_crm: porCrm,
       leads_qualificados: qualificados,
       ganhos,
       perdidos,
@@ -257,7 +282,7 @@ export class ReportsService {
         : Promise.resolve([]),
       this.fetchMetaDaily(customerId, metaCampaigns, dateRange),
       this.leads.findChangedInMonth(customerId, month),
-      this.crmStages.findAll(customerId),
+      this.crmStages.findAllBoards(customerId),
     ]);
     const stageMap = new Map(stages.map((s) => [s.id, s]));
     const fechamentos = leadsFechados.filter((l) => {

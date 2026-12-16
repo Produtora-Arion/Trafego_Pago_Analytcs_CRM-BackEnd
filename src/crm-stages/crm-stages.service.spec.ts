@@ -10,11 +10,11 @@ describe('CrmStagesService — imutabilidade das etapas Ganho/Perdido', () => {
 
   const wonStage: CrmStage = {
     id: 1, customerId: 'c1', label: 'Ganho', color: '#22c55e',
-    position: 2, isEntryStage: false, code: 'ABC123', kind: 'won',
+    position: 2, isEntryStage: false, code: 'ABC123', kind: 'won', boardId: null,
   };
   const defaultStage: CrmStage = {
     id: 2, customerId: 'c1', label: 'Em Atendimento', color: '#f59e0b',
-    position: 1, isEntryStage: false, code: 'DEF456', kind: 'default',
+    position: 1, isEntryStage: false, code: 'DEF456', kind: 'default', boardId: null,
   };
 
   beforeEach(() => {

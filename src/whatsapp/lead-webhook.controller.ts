@@ -4,6 +4,7 @@ import { Request, Response } from 'express';
 import { LeadsService, CreateLeadDto } from '../leads/leads.service';
 import { WebhookConfigService } from '../webhook-config/webhook-config.service';
 import { CrmStagesService } from '../crm-stages/crm-stages.service';
+import { CrmBoardsService } from '../crm-stages/crm-boards.service';
 import { TrackedUrlsService } from '../tracked-urls/tracked-urls.service';
 
 /** Campos reconhecidos do payload — o restante vai para extraData */
@@ -42,6 +43,7 @@ export class LeadWebhookController {
     private readonly leads: LeadsService,
     private readonly webhookConfig: WebhookConfigService,
     private readonly crmStages: CrmStagesService,
+    private readonly crmBoards: CrmBoardsService,
     private readonly trackedUrls: TrackedUrlsService,
   ) {}
 
@@ -106,7 +108,7 @@ export class LeadWebhookController {
     let firstStageLabel = 'Novo';
     let firstStageId: number | undefined;
     try {
-      const entryStage = await this.crmStages.findEntryStage(customerId);
+      const entryStage = await this.crmStages.findEntryStage(customerId, await this.crmBoards.destino(customerId, 'site'));
       if (entryStage) {
         firstStageLabel = entryStage.label;
         firstStageId = entryStage.id;

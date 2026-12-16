@@ -1,12 +1,16 @@
 import { Controller, Get, Post, Patch, Delete, Param, Body, Query, Req, UseGuards } from '@nestjs/common';
 import { CrmStagesService } from './crm-stages.service';
+import { CrmBoardsService } from './crm-boards.service';
 import { CreateCrmStageDto, UpdateCrmStageDto, ReorderCrmStagesDto } from './crm-stages.dto';
 import { SupabaseAuthGuard, AuthUser } from '../auth/supabase-auth.guard';
 
 @Controller('crm-stages')
 @UseGuards(SupabaseAuthGuard)
 export class CrmStagesController {
-  constructor(private readonly service: CrmStagesService) {}
+  constructor(
+    private readonly service: CrmStagesService,
+    private readonly boards: CrmBoardsService,
+  ) {}
 
   /** null para admin (acesso total), customerId do token para cliente */
   private tenant(req: any): string | null {
@@ -16,15 +20,17 @@ export class CrmStagesController {
 
   /** Cliente sempre força o próprio customerId (nunca confia no query param); admin pode filtrar por qualquer um. */
   @Get()
-  findAll(@Query('customerId') customerId: string, @Req() req: any) {
-    return this.service.findAll(this.tenant(req) ?? customerId);
+  async findAll(@Query('customerId') customerId: string, @Query('boardId') boardId: string | undefined, @Req() req: any) {
+    const id = this.tenant(req) ?? customerId;
+    return this.service.findAll(id, await this.boards.chave(id, boardId));
   }
 
   /** Cliente sempre força o próprio customerId (nunca confia no body); admin pode informar qualquer um. */
   @Post()
-  create(@Body() body: CreateCrmStageDto, @Req() req: any) {
-    const customerId = this.tenant(req) ?? body.customerId;
-    return this.service.create(customerId!, body.label, body.color, body.isEntryStage ?? false);
+  async create(@Body() body: CreateCrmStageDto, @Req() req: any) {
+    const customerId = (this.tenant(req) ?? body.customerId)!;
+    const boardId = await this.boards.chave(customerId, body.boardId);
+    return this.service.create(customerId, body.label, body.color, body.isEntryStage ?? false, boardId);
   }
 
   @Patch('reorder')
