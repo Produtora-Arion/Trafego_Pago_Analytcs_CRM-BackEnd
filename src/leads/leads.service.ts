@@ -160,7 +160,7 @@ export class LeadsService {
    * subsequente que passa por aqui (WhatsApp, Hotmart etc. também usam este
    * método pra upsert, não só o webhook de formulário).
    */
-  async upsertFromWebhook(data: CreateLeadDto): Promise<{ lead: Lead; isNew: boolean }> {
+  async upsertFromWebhook(data: CreateLeadDto, opts: { firstContactAt?: Date } = {}): Promise<{ lead: Lead; isNew: boolean }> {
     const existing = await this.findDuplicate(data);
     if (existing) {
       // Preenche campos que o lead ainda não tinha (não sobrescreve dados existentes)
@@ -181,8 +181,24 @@ export class LeadsService {
       return { lead, isNew: false };
     }
 
-    const lead = this.repo.create({ ...data, status: data.status || 'Novo', statusChangedAt: new Date() });
+    const lead = this.repo.create({ ...data, ...opts, status: data.status || 'Novo', statusChangedAt: new Date() });
     return { lead: await this.repo.save(lead), isNew: true };
+  }
+
+  /** O telefone como já está gravado neste cliente, em qualquer um dos formatos passados. */
+  async telefoneExistente(customerId: string, formatos: string[]): Promise<string | null> {
+    const lead = await this.repo.findOne({ where: { customerId, phone: In(formatos) } });
+    return lead?.phone ?? null;
+  }
+
+  /** Acrescenta campos extras que o lead ainda não tinha (nunca troca uma resposta já gravada). */
+  async completarExtras(lead: Lead, extras: Record<string, string>): Promise<void> {
+    let atuais: Record<string, any> = {};
+    try { atuais = JSON.parse(lead.extraData || '{}') || {}; } catch { /* extraData corrompido: recomeça */ }
+    const novos = Object.entries(extras).filter(([k]) => atuais[k] === undefined || atuais[k] === '');
+    if (!novos.length) return;
+    lead.extraData = JSON.stringify({ ...atuais, ...Object.fromEntries(novos) });
+    await this.repo.save(lead);
   }
 
   // Mantém compatibilidade com WhatsApp webhook

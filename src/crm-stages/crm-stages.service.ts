@@ -92,6 +92,14 @@ export class CrmStagesService {
     return this.stagesRepo.save(stage);
   }
 
+  /** Cria uma etapa no começo do board, antes da primeira. */
+  async createFirst(customerId: string, label: string, color: string): Promise<CrmStage> {
+    const stages = await this.findAll(customerId);
+    const position = Math.min(...stages.map(s => s.position), 0) - 1;
+    const stage = this.stagesRepo.create({ customerId, label, color, position, isEntryStage: false, code: generateStageCode() });
+    return this.stagesRepo.save(stage);
+  }
+
   async update(
     id: number,
     data: { label?: string; color?: string; isEntryStage?: boolean },
