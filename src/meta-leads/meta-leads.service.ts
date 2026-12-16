@@ -55,8 +55,8 @@ export interface ResultadoSync {
 const parado = (situacao: SituacaoSync, detalhe: string): ResultadoSync => ({ situacao, detalhe, novos: 0, atualizados: 0, falhas: 0 });
 
 /**
- * Leads de formulário instantâneo (Meta Lead Ads) → CRM. A cada 5 minutos, para cada cliente com a Meta
- * conectada, lê os formulários da Página e cria no CRM os leads que ainda não entraram. Só funciona para
+ * Leads de formulário instantâneo (Meta Lead Ads) → CRM. A cada 5 minutos, para cada cliente com a
+ * importação ligada em Conexões, lê os formulários da Página e cria no CRM os leads que ainda não entraram. Só funciona para
  * token com `leads_retrieval` e que enxergue uma única Página — é isso que garante que lead de um cliente
  * nunca caia no CRM de outro.
  */
@@ -98,7 +98,9 @@ export class MetaLeadsService implements OnApplicationBootstrap, OnModuleDestroy
 
   private async sincronizarTodos() {
     try {
+      await this.pronto();
       for (const { customerId } of await this.webhookConfig.listMetaClients()) {
+        if (!(await this.ligada(customerId))) continue;
         const r = await this.sincronizar(customerId);
         if (r.novos || r.atualizados || r.falhas) {
           this.logger.log(`${customerId}: ${r.novos} novo(s), ${r.atualizados} já existia(m), ${r.falhas} falha(s)`);
@@ -107,6 +109,17 @@ export class MetaLeadsService implements OnApplicationBootstrap, OnModuleDestroy
     } catch (e) {
       this.logger.warn(`Importação de leads falhou: ${(e as Error).message}`);
     }
+  }
+
+  /**
+   * A rotina só cuida de quem já foi ligado em Conexões: alguém escolheu o CRM dos formulários ou clicou em
+   * "Importar agora". Sem isso, os leads cairiam no CRM principal antes de alguém decidir para onde vão.
+   */
+  private async ligada(customerId: string): Promise<boolean> {
+    const [linha] = await this.ds.query(
+      `select (exists (select 1 from meta_lead_sync where customer_id = $1)
+            or exists (select 1 from crm_board_links where customer_id = $1 and origem = 'meta_form')) as sim`, [customerId]);
+    return linha.sim;
   }
 
   /** Importa agora para um cliente (se já estiver rodando, devolve a mesma rodada). */
