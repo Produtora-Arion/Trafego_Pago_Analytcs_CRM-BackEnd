@@ -30,6 +30,7 @@ import { ReportsModule } from './reports/reports.module';
 import { MonthlyReport } from './reports/monthly-report.entity';
 import { ReportCampaignSelection } from './reports/report-campaign-selection.entity';
 import { EstudioModule } from './estudio/estudio.module';
+import { MetaLeadsModule } from './meta-leads/meta-leads.module';
 
 @Module({
   imports: [
@@ -66,6 +67,7 @@ import { EstudioModule } from './estudio/estudio.module';
     HotmartModule,
     ReportsModule,
     EstudioModule,
+    MetaLeadsModule,
   ],
   controllers: [HealthController],
   providers: [

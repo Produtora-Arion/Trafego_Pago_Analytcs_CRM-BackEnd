@@ -6,6 +6,8 @@ export class CreateCrmStageDto {
   @IsString() @MaxLength(60) label: string;
   @IsHexColor() color: string;
   @IsOptional() @IsBoolean() isEntryStage?: boolean;
+  /** CRM onde criar a etapa; ausente = o principal. */
+  @IsOptional() @IsInt() boardId?: number;
 }
 
 export class UpdateCrmStageDto {

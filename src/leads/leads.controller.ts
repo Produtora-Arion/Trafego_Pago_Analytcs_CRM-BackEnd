@@ -1,8 +1,10 @@
 import { Controller, Get, Patch, Post, Delete, Param, Body, Query, Req, UseGuards, BadRequestException } from '@nestjs/common';
 import { LeadsService, CreateLeadDto, UpdateLeadFieldsDto } from './leads.service';
 import { Lead } from './lead.entity';
+import { CrmStage } from '../crm-stages/crm-stage.entity';
 import { GoogleAdsService } from '../google-ads/google-ads.service';
 import { CrmStagesService } from '../crm-stages/crm-stages.service';
+import { CrmBoardsService } from '../crm-stages/crm-boards.service';
 import { WebhookConfigService } from '../webhook-config/webhook-config.service';
 import { LossReasonsService } from '../loss-reasons/loss-reasons.service';
 import { SupabaseAuthGuard, AuthUser } from '../auth/supabase-auth.guard';
@@ -14,6 +16,7 @@ export class LeadsController {
     private readonly leads: LeadsService,
     private readonly googleAds: GoogleAdsService,
     private readonly crmStages: CrmStagesService,
+    private readonly crmBoards: CrmBoardsService,
     private readonly webhookConfig: WebhookConfigService,
     private readonly lossReasons: LossReasonsService,
   ) {}
@@ -131,29 +134,39 @@ export class LeadsController {
 
   /** Cliente sempre força o próprio customerId (nunca confia no query param); admin pode listar tudo ou filtrar. */
   @Get()
-  findAll(@Query('customerId') customerId: string | undefined, @Req() req: any) {
-    return this.leads.findAll(this.tenant(req) ?? customerId);
+  async findAll(
+    @Query('customerId') customerId: string | undefined,
+    @Query('boardId') boardId: string | undefined,
+    @Req() req: any,
+  ) {
+    const id = this.tenant(req) ?? customerId;
+    return id && boardId ? this.leads.findAll(id, await this.crmBoards.chave(id, boardId)) : this.leads.findAll(id);
   }
 
   /**
    * Funil simples do mês: quantos leads (que chegaram naquele mês) estão
    * hoje em cada etapa. Inclui etapas com zero leads pra manter a forma do
-   * funil sempre completa, na mesma ordem das colunas do Kanban.
+   * funil sempre completa, na mesma ordem das colunas do Kanban. Sem boardId,
+   * soma todos os CRMs do cliente e diz de qual CRM é cada etapa.
    */
   @Get('funnel')
   async getFunnel(
     @Query('customerId') customerId: string | undefined,
     @Query('month') month: string,
+    @Query('boardId') boardId: string | undefined,
     @Req() req: any,
   ) {
     const effectiveCustomerId = this.tenant(req) ?? customerId;
     if (!effectiveCustomerId) throw new BadRequestException('customerId é obrigatório');
     if (!/^\d{4}-\d{2}$/.test(month || '')) throw new BadRequestException('month deve estar no formato YYYY-MM');
 
-    const [stages, counts] = await Promise.all([
-      this.crmStages.findAll(effectiveCustomerId),
-      this.leads.getMonthlyFunnel(effectiveCustomerId, month),
+    const crm = boardId ? await this.crmBoards.chave(effectiveCustomerId, boardId) : undefined;
+    const [stages, counts, boards] = await Promise.all([
+      crm === undefined ? this.crmStages.findAllBoards(effectiveCustomerId) : this.crmStages.findAll(effectiveCustomerId, crm),
+      this.leads.getMonthlyFunnel(effectiveCustomerId, month, crm),
+      crm === undefined ? this.crmBoards.listar(effectiveCustomerId) : [],
     ]);
+    const crmDaEtapa = (s: CrmStage) => boards.find((b) => (b.isMain ? null : b.id) === (s.boardId ?? null))?.name;
 
     const countMap = new Map(counts.map((c) => [c.stageId, c.count]));
     const total = counts.reduce((sum, c) => sum + c.count, 0);
@@ -161,7 +174,7 @@ export class LeadsController {
     return {
       month,
       total,
-      stages: stages.map((s) => ({ stageId: s.id, label: s.label, color: s.color, count: countMap.get(s.id) ?? 0 })),
+      stages: stages.map((s) => ({ stageId: s.id, label: s.label, color: s.color, count: countMap.get(s.id) ?? 0, board: crmDaEtapa(s) })),
     };
   }
 
@@ -319,7 +332,7 @@ export class LeadsController {
     const ruim = reason.kind === 'fantasma' || reason.kind === 'desqualificado';
     let saiuDiretoDeNovoLead = false;
     if (ruim && leadAntes.customerId) {
-      const entryStage = await this.crmStages.findEntryStage(leadAntes.customerId);
+      const entryStage = await this.crmStages.findEntryStage(leadAntes.customerId, stage.boardId ?? null);
       saiuDiretoDeNovoLead = !!entryStage && leadAntes.stageId === entryStage.id;
     }
 

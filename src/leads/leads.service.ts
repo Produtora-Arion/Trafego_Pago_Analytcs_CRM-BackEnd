@@ -54,6 +54,9 @@ export class UpdateLeadFieldsDto {
   @IsOptional() @IsString() @MaxLength(4000) obs?: string;
 }
 
+/** CRM de um lead = o da etapa em que ele está (0 = principal, ver CrmBoardsService). */
+const CRM_DO_LEAD = `coalesce((select s."boardId" from crm_stages s where s.id = lead."stageId"), 0)`;
+
 @Injectable()
 export class LeadsService {
   constructor(
@@ -61,7 +64,16 @@ export class LeadsService {
     private readonly repo: Repository<Lead>,
   ) {}
 
-  async findAll(customerId?: string): Promise<Lead[]> {
+  /** Sem `boardId`, os leads de todos os CRMs; com ele, só os daquele CRM (`null` = o principal). */
+  async findAll(customerId?: string, boardId?: number | null): Promise<Lead[]> {
+    if (customerId && boardId !== undefined) {
+      return this.repo
+        .createQueryBuilder('lead')
+        .where('lead.customerId = :customerId', { customerId })
+        .andWhere(`${CRM_DO_LEAD} = :crm`, { crm: boardId ?? 0 })
+        .orderBy('lead.firstContactAt', 'DESC')
+        .getMany();
+    }
     const where = customerId ? { customerId } : {};
     return this.repo.find({ where, order: { firstContactAt: 'DESC' } });
   }
@@ -80,21 +92,23 @@ export class LeadsService {
       .getMany();
   }
 
-  /** Quantos leads chegados no mês (YYYY-MM) estão hoje em cada etapa — agrupado por stageId. */
-  async getMonthlyFunnel(customerId: string, month: string): Promise<{ stageId: number | null; count: number }[]> {
+  /** Quantos leads chegados no mês (YYYY-MM) estão hoje em cada etapa — agrupado por stageId.
+   * `boardId` restringe a um CRM (`null` = o principal); ausente, soma todos. */
+  async getMonthlyFunnel(customerId: string, month: string, boardId?: number | null): Promise<{ stageId: number | null; count: number }[]> {
     const start = new Date(`${month}-01T00:00:00.000Z`);
     const end = new Date(start);
     end.setUTCMonth(end.getUTCMonth() + 1);
 
-    const rows = await this.repo
+    const q = this.repo
       .createQueryBuilder('lead')
       .select('lead.stageId', 'stageId')
       .addSelect('COUNT(*)', 'count')
       .where('lead.customerId = :customerId', { customerId })
       .andWhere('lead.firstContactAt >= :start', { start })
       .andWhere('lead.firstContactAt < :end', { end })
-      .groupBy('lead.stageId')
-      .getRawMany();
+      .groupBy('lead.stageId');
+    if (boardId !== undefined) q.andWhere(`${CRM_DO_LEAD} = :crm`, { crm: boardId ?? 0 });
+    const rows = await q.getRawMany();
 
     return rows.map((r) => ({ stageId: r.stageId !== null ? Number(r.stageId) : null, count: Number(r.count) }));
   }
@@ -139,18 +153,29 @@ export class LeadsService {
     return this.repo.findOne({ where: { phone } });
   }
 
-  /** Busca duplicado por telefone OU e-mail, dentro do mesmo cliente (customerId) */
+  /**
+   * Busca duplicado por telefone OU e-mail, dentro do mesmo cliente e do mesmo CRM (o da etapa em que o
+   * lead vai entrar). A mesma pessoa pode estar em dois CRMs do cliente, com um histórico em cada.
+   */
   private async findDuplicate(data: CreateLeadDto): Promise<Lead | null> {
-    const scope = data.customerId ? { customerId: data.customerId } : {};
     if (data.phone) {
-      const byPhone = await this.repo.findOne({ where: { ...scope, phone: data.phone } });
+      const byPhone = await this.buscarContato('phone', [data.phone], data.customerId, data.stageId);
       if (byPhone) return byPhone;
     }
     if (data.email) {
-      const byEmail = await this.repo.findOne({ where: { ...scope, email: data.email } });
+      const byEmail = await this.buscarContato('email', [data.email], data.customerId, data.stageId);
       if (byEmail) return byEmail;
     }
     return null;
+  }
+
+  private buscarContato(campo: 'phone' | 'email', valores: string[], customerId?: string, stageId?: number): Promise<Lead | null> {
+    const q = this.repo.createQueryBuilder('lead').where(`lead.${campo} in (:...valores)`, { valores });
+    if (customerId) {
+      q.andWhere('lead.customerId = :customerId', { customerId })
+        .andWhere(`${CRM_DO_LEAD} = coalesce((select s."boardId" from crm_stages s where s.id = :stageId), 0)`, { stageId: stageId ?? null });
+    }
+    return q.orderBy('lead.id', 'ASC').limit(1).getOne();
   }
 
   /**
@@ -160,7 +185,7 @@ export class LeadsService {
    * subsequente que passa por aqui (WhatsApp, Hotmart etc. também usam este
    * método pra upsert, não só o webhook de formulário).
    */
-  async upsertFromWebhook(data: CreateLeadDto): Promise<{ lead: Lead; isNew: boolean }> {
+  async upsertFromWebhook(data: CreateLeadDto, opts: { firstContactAt?: Date } = {}): Promise<{ lead: Lead; isNew: boolean }> {
     const existing = await this.findDuplicate(data);
     if (existing) {
       // Preenche campos que o lead ainda não tinha (não sobrescreve dados existentes)
@@ -181,8 +206,24 @@ export class LeadsService {
       return { lead, isNew: false };
     }
 
-    const lead = this.repo.create({ ...data, status: data.status || 'Novo', statusChangedAt: new Date() });
+    const lead = this.repo.create({ ...data, ...opts, status: data.status || 'Novo', statusChangedAt: new Date() });
     return { lead: await this.repo.save(lead), isNew: true };
+  }
+
+  /** O telefone como já está gravado no CRM desta etapa, em qualquer um dos formatos passados. */
+  async telefoneExistente(customerId: string, stageId: number, formatos: string[]): Promise<string | null> {
+    const lead = await this.buscarContato('phone', formatos, customerId, stageId);
+    return lead?.phone ?? null;
+  }
+
+  /** Acrescenta campos extras que o lead ainda não tinha (nunca troca uma resposta já gravada). */
+  async completarExtras(lead: Lead, extras: Record<string, string>): Promise<void> {
+    let atuais: Record<string, any> = {};
+    try { atuais = JSON.parse(lead.extraData || '{}') || {}; } catch { /* extraData corrompido: recomeça */ }
+    const novos = Object.entries(extras).filter(([k]) => atuais[k] === undefined || atuais[k] === '');
+    if (!novos.length) return;
+    lead.extraData = JSON.stringify({ ...atuais, ...Object.fromEntries(novos) });
+    await this.repo.save(lead);
   }
 
   // Mantém compatibilidade com WhatsApp webhook

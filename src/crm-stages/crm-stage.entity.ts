@@ -25,7 +25,7 @@ export class CrmStage {
   @Column({ default: 0 })
   position: number;
 
-  /** Etapa que recebe novos leads do webhook (só uma por cliente) */
+  /** Etapa que recebe novos leads do webhook (só uma por CRM) */
   @Column({ default: false })
   isEntryStage: boolean;
 
@@ -35,4 +35,8 @@ export class CrmStage {
 
   @Column({ default: 'default', type: 'varchar' })
   kind: StageKind;
+
+  /** CRM a que a etapa pertence. Nulo = CRM principal do cliente (ver CrmBoardsService). */
+  @Column({ type: 'int', nullable: true })
+  boardId: number | null;
 }

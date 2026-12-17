@@ -47,7 +47,72 @@ const TABELAS = [
      slug text not null,
      atualizado_em timestamptz not null default now())`,
   `alter table estudio_vinculos enable row level security`,
+  // Trabalhos que o site pede e o computador do estúdio faz (Claude Code, render, coletores): a fila.
+  `create table if not exists estudio_trabalhos (
+     id text primary key,
+     customer_id text not null,
+     slug text not null,
+     acao text not null,
+     params jsonb not null default '{}'::jsonb,
+     status text not null default 'fila',
+     etapas jsonb not null default '[]'::jsonb,
+     resumo text not null default '',
+     erro text not null default '',
+     saida text not null default '',
+     custo_usd numeric,
+     pedido_parar boolean not null default false,
+     trabalhador text,
+     criado_em timestamptz not null default now(),
+     iniciado_em timestamptz,
+     fim_em timestamptz,
+     atualizado_em timestamptz not null default now())`,
+  `create index if not exists estudio_trabalhos_fila on estudio_trabalhos (status, criado_em)`,
+  `create index if not exists estudio_trabalhos_cliente on estudio_trabalhos (customer_id, criado_em desc)`,
+  `alter table estudio_trabalhos enable row level security`,
 ];
+
+export type StatusTrabalho = 'fila' | 'rodando' | 'ok' | 'erro' | 'parado';
+
+export interface TrabalhoSalvo {
+  id: string;
+  customerId: string;
+  slug: string;
+  acao: string;
+  params: any;
+  status: StatusTrabalho;
+  etapas: { quando: number; texto: string }[];
+  resumo: string;
+  erro: string;
+  saida: string;
+  custoUsd: number | null;
+  pedidoParar: boolean;
+  trabalhador: string | null;
+  criadoEm: string;
+  iniciadoEm: string | null;
+  fimEm: string | null;
+  atualizadoEm: string;
+}
+
+const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
+const linhaTrabalho = (r: any): TrabalhoSalvo => ({
+  id: r.id,
+  customerId: r.customer_id,
+  slug: r.slug,
+  acao: r.acao,
+  params: r.params ?? {},
+  status: r.status,
+  etapas: Array.isArray(r.etapas) ? r.etapas : [],
+  resumo: r.resumo ?? '',
+  erro: r.erro ?? '',
+  saida: r.saida ?? '',
+  custoUsd: r.custo_usd == null ? null : Number(r.custo_usd),
+  pedidoParar: !!r.pedido_parar,
+  trabalhador: r.trabalhador ?? null,
+  criadoEm: iso(r.criado_em) as string,
+  iniciadoEm: iso(r.iniciado_em),
+  fimEm: iso(r.fim_em),
+  atualizadoEm: iso(r.atualizado_em) as string,
+});
 
 export type TipoAvaliado = 'criativo' | 'postagem';
 export type StatusAvaliacao = 'aprovado' | 'ajuste' | 'recusado';
@@ -205,6 +270,108 @@ export class EstudioBanco {
     await this.q(
       `delete from estudio_midias where customer_id = $1 and not (midia_id = any($2::text[]))`,
       [customerId, manter],
+    );
+  }
+
+  async apagarColeta(customerId: string, tipo: string): Promise<void> {
+    await this.q(`delete from estudio_coletas where customer_id = $1 and tipo = $2`, [customerId, tipo]);
+  }
+
+  // ── trabalhos para o computador do estúdio ───────────────────────────────
+
+  async novoTrabalho(t: { id: string; customerId: string; slug: string; acao: string; params: unknown }): Promise<TrabalhoSalvo> {
+    const [r] = await this.q(
+      `insert into estudio_trabalhos (id, customer_id, slug, acao, params) values ($1, $2, $3, $4, $5::jsonb) returning *`,
+      [t.id, t.customerId, t.slug, t.acao, JSON.stringify(t.params ?? {})],
+    );
+    return linhaTrabalho(r);
+  }
+
+  async trabalho(id: string): Promise<TrabalhoSalvo | null> {
+    const [r] = await this.q(`select * from estudio_trabalhos where id = $1`, [id]);
+    return r ? linhaTrabalho(r) : null;
+  }
+
+  /** Os mais recentes do cliente (os da fila e os que estão rodando sempre entram). */
+  async trabalhosDo(customerId: string, limite = 12): Promise<TrabalhoSalvo[]> {
+    const linhas = await this.q(
+      `select * from estudio_trabalhos where customer_id = $1
+        order by (status in ('fila', 'rodando')) desc, criado_em desc limit $2`,
+      [customerId, limite],
+    );
+    return linhas.map(linhaTrabalho);
+  }
+
+  /** Algum trabalho deste cliente ainda na fila ou rodando? */
+  async ocupado(customerId: string): Promise<TrabalhoSalvo | null> {
+    const [r] = await this.q(
+      `select * from estudio_trabalhos where customer_id = $1 and status in ('fila', 'rodando') order by criado_em limit 1`,
+      [customerId],
+    );
+    return r ? linhaTrabalho(r) : null;
+  }
+
+  /**
+   * O computador do estúdio pega o próximo da fila (o mais antigo), de um cliente que não tenha outro rodando.
+   * "for update skip locked": dois computadores nunca pegam o mesmo trabalho.
+   */
+  async pegarTrabalho(trabalhador: string): Promise<TrabalhoSalvo | null> {
+    const [r] = await this.q(
+      `update estudio_trabalhos set status = 'rodando', trabalhador = $1, iniciado_em = now(), atualizado_em = now()
+        where id = (
+          select t.id from estudio_trabalhos t
+           where t.status = 'fila'
+             and not exists (select 1 from estudio_trabalhos x where x.customer_id = t.customer_id and x.status = 'rodando')
+           order by t.criado_em limit 1
+           for update skip locked)
+        returning *`,
+      [trabalhador],
+    );
+    return r ? linhaTrabalho(r) : null;
+  }
+
+  async atualizarTrabalho(id: string, p: {
+    status?: StatusTrabalho; etapas?: unknown[]; resumo?: string; erro?: string; saida?: string; custoUsd?: number | null;
+  }): Promise<TrabalhoSalvo | null> {
+    const fim = p.status && !['fila', 'rodando'].includes(p.status);
+    const [r] = await this.q(
+      `update estudio_trabalhos set
+         status = coalesce($2, status),
+         etapas = coalesce($3::jsonb, etapas),
+         resumo = coalesce($4, resumo),
+         erro = coalesce($5, erro),
+         saida = coalesce($6, saida),
+         custo_usd = coalesce($7, custo_usd),
+         fim_em = case when $8 then now() else fim_em end,
+         atualizado_em = now()
+       where id = $1 returning *`,
+      [id, p.status ?? null, p.etapas ? JSON.stringify(p.etapas) : null, p.resumo ?? null, p.erro ?? null, p.saida ?? null,
+        p.custoUsd ?? null, !!fim],
+    );
+    return r ? linhaTrabalho(r) : null;
+  }
+
+  /** Parar: tira da fila na hora; se já está rodando, o computador vê o pedido no próximo aviso e para. */
+  async pararTrabalho(id: string, customerId: string): Promise<TrabalhoSalvo | null> {
+    const [r] = await this.q(
+      `update estudio_trabalhos set
+         status = case when status = 'fila' then 'parado' else status end,
+         erro = case when status = 'fila' then 'Parado por você.' else erro end,
+         fim_em = case when status = 'fila' then now() else fim_em end,
+         pedido_parar = true, atualizado_em = now()
+       where id = $1 and customer_id = $2 and status in ('fila', 'rodando') returning *`,
+      [id, customerId],
+    );
+    return r ? linhaTrabalho(r) : null;
+  }
+
+  /** Trabalho rodando sem aviso há muito tempo (computador desligado no meio): volta como erro. */
+  async encerrarEsquecidos(minutos: number): Promise<void> {
+    await this.q(
+      `update estudio_trabalhos set status = 'erro', fim_em = now(), atualizado_em = now(),
+         erro = 'O computador do estúdio parou de responder no meio do trabalho (desligado ou sem internet).'
+       where status = 'rodando' and atualizado_em < now() - ($1 || ' minutes')::interval`,
+      [String(minutos)],
     );
   }
 

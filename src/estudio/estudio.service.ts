@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { TrackedUrlsService } from '../tracked-urls/tracked-urls.service';
 import { AvaliacaoSalva, EstudioBanco, StatusAvaliacao, TipoAvaliado } from './estudio-banco';
-import { criarFonte, FonteEstudio, segmentos } from './estudio-fonte';
+import { ArquivoAberto, criarFonte, FonteDinamica, FonteEstudio, segmentos } from './estudio-fonte';
 import {
   FORMATOS, PASTA_SEMANA, SIGLA, SLUG, STATUS_PRODUTO, TIPOS_POST,
   arrobaRede, codigoPeca, coletaAutomaticaLigada, diasAntes, diasDesde, hojeBrasil, impressao, itemDaPeca,
@@ -39,6 +39,16 @@ const MOTIVOS = {
 
 const IMAGEM = /\.(png|jpe?g|webp)$/i;
 const TIPO_IMAGEM: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+/**
+ * O que o Estúdio completo do site abre por endereço assinado (Materiais, prints, modelos):
+ * imagens, vídeos e PDF. SVG vai com CSP "sandbox" (ver EstudioArquivoController).
+ */
+const TIPO_ARQUIVO: Record<string, string> = {
+  ...TIPO_IMAGEM, gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', pdf: 'application/pdf',
+  mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+};
+/** Acima disto o arquivo vai em partes (não passa inteiro pela memória do servidor). */
+const LIMITE_INTEIRO = 4 * 1024 * 1024;
 /** Miniaturas dos posts coletados pelo servidor (ficam no banco, não no Drive). */
 const PASTA_MIDIA_BANCO = '__midia__';
 /** Endereços de imagem assinados valem 6 horas (o site recarrega os dados bem antes disso). */
@@ -65,7 +75,7 @@ const quando = (iso: unknown) => Date.parse(texto1(iso)) || 0;
 @Injectable()
 export class EstudioService {
   private readonly logger = new Logger('Estudio');
-  private readonly fonte: FonteEstudio;
+  private readonly fonte: FonteDinamica;
   private readonly chave: Buffer;
   private readonly coletaAutomatica: boolean;
   private readonly comIa: boolean;
@@ -78,12 +88,36 @@ export class EstudioService {
     private readonly banco: EstudioBanco,
   ) {
     const get = (k: string) => config.get<string>(k);
-    this.fonte = criarFonte(get, this.logger);
+    this.fonte = new FonteDinamica(criarFonte(get, this.logger));
     const segredo = get('ESTUDIO_URL_SECRET') || get('SUPABASE_SECRET_KEY') || randomBytes(32).toString('hex');
     this.chave = createHmac('sha256', segredo).update('estudio-arquivos-v1').digest();
     this.coletaAutomatica = coletaAutomaticaLigada(get);
     this.comIa = !!get('ANTHROPIC_API_KEY')?.trim();
     this.logger.log(`Fonte dos arquivos do Estúdio: ${this.fonte.tipo}`);
+  }
+
+  // ── fonte dos arquivos ───────────────────────────────────────────────────
+
+  /** A fonte em uso (o Estúdio completo do site lê e grava por ela). */
+  get arquivos(): FonteEstudio {
+    return this.fonte;
+  }
+
+  /** Passa a usar outra fonte (o Drive com o login da conta dona) ou volta à da conta de serviço (null). */
+  usarFonte(nova: FonteEstudio | null) {
+    this.fonte.trocar(nova);
+    this.clientesCache = null;
+    this.logger.log(`Fonte dos arquivos do Estúdio: ${this.fonte.tipo}${this.fonte.podeGravar ? ' (grava)' : ' (só leitura)'}`);
+  }
+
+  /** Esquece a lista de clientes guardada (depois que o site muda um cliente.json). */
+  esquecerClientes() {
+    this.clientesCache = null;
+  }
+
+  /** Todas as pastas de cliente do Estúdio (para não criar um nome repetido). */
+  todosOsClientes(): Promise<ClienteEstudio[]> {
+    return this.clientes();
   }
 
   // ── clientes ──────────────────────────────────────────────────────────────
@@ -199,8 +233,10 @@ export class EstudioService {
   }
 
   /** Caminho (relativo à API) de uma imagem do Estúdio, válido por 6 horas. */
-  private urlArquivo(customerId: string, rel: string, versao = 0): string {
-    const exp = Math.floor(Date.now() / 1000) + VALIDADE_ASSINATURA_S;
+  urlArquivo(customerId: string, rel: string, versao = 0): string {
+    // Arredondado à hora cheia: o mesmo arquivo mantém o mesmo endereço por até 1 hora (o navegador usa o
+    // cache e o Estúdio do site, que confere mudanças a cada 20 s, não vê diferença à toa). Vale de 6 a 7 horas.
+    const exp = Math.ceil((Math.floor(Date.now() / 1000) + VALIDADE_ASSINATURA_S) / 3600) * 3600;
     const p = Buffer.from(rel, 'utf8').toString('base64url');
     const v = Math.round(versao / 1000);
     const s = this.assinatura(`${customerId}|${p}|${v}|${exp}`);
@@ -208,7 +244,10 @@ export class EstudioService {
   }
 
   /** Confere a assinatura e devolve a imagem. null = endereço inválido, vencido ou arquivo que não existe. */
-  async arquivoAssinado(q: { c?: string; p?: string; v?: string; e?: string; s?: string }) {
+  async arquivoAssinado(
+    q: { c?: string; p?: string; v?: string; e?: string; s?: string },
+    faixa?: string,
+  ): Promise<{ dados: Buffer; tipo: string } | { aberto: ArquivoAberto; tipo: string } | null> {
     const { c = '', p = '', v = '', e = '', s = '' } = q ?? {};
     if (!c || !p || !e || !s || !/^\d+$/.test(e) || !/^\d*$/.test(v)) return null;
     if (Number(e) < Math.floor(Date.now() / 1000)) return null;
@@ -227,10 +266,23 @@ export class EstudioService {
       return this.banco.midia(c, partes[1]).catch(() => null);
     }
     const rel = partes.join('/');
-    const ext = rel.match(IMAGEM)?.[1]?.toLowerCase();
-    if (!ext) return null;
-    const arq = await this.fonte.lerBinario(rel).catch(() => null);
-    return arq ? { dados: arq.dados, tipo: TIPO_IMAGEM[ext] ?? 'application/octet-stream' } : null;
+    const ext = rel.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? '';
+    const tipo = TIPO_ARQUIVO[ext];
+    if (!tipo) return null;
+    // Pasta do cliente que assinou o endereço: nunca serve arquivo de outro cliente (nem a pasta _modelos, que é de todos).
+    if (partes[0] !== '_modelos') {
+      const dono = await this.clienteDo(c).catch(() => null);
+      if (!dono || partes[0] !== dono.pasta) return null;
+    }
+    // Imagem pequena: inteira (com cache). Vídeo, PDF e arquivo grande: em partes, com faixa de bytes.
+    const info = (await this.fonte.listar(partes.slice(0, -1).join('/')).catch(() => [])).find((x) => x.nome === partes[partes.length - 1]);
+    if (!info || info.pasta) return null;
+    if (IMAGEM.test(rel) && info.tamanho <= LIMITE_INTEIRO && !faixa) {
+      const arq = await this.fonte.lerBinario(rel).catch(() => null);
+      return arq ? { dados: arq.dados, tipo } : null;
+    }
+    const aberto = await this.fonte.abrir(rel, faixa).catch(() => null);
+    return aberto ? { aberto, tipo } : null;
   }
 
   // ── produtos ────────────────────────────────────────────────────────────────

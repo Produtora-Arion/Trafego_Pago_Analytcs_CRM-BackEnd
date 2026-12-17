@@ -7,6 +7,7 @@ import { HotmartSale } from './hotmart-sale.entity';
 import { WebhookConfigService } from '../webhook-config/webhook-config.service';
 import { LeadsService } from '../leads/leads.service';
 import { CrmStagesService } from '../crm-stages/crm-stages.service';
+import { CrmBoardsService } from '../crm-stages/crm-boards.service';
 import { LossReasonsService } from '../loss-reasons/loss-reasons.service';
 import { Lead } from '../leads/lead.entity';
 
@@ -64,6 +65,7 @@ export class HotmartService {
     private readonly webhookConfig: WebhookConfigService,
     private readonly leads: LeadsService,
     private readonly crmStages: CrmStagesService,
+    private readonly crmBoards: CrmBoardsService,
     private readonly lossReasons: LossReasonsService,
   ) {}
 
@@ -229,7 +231,8 @@ export class HotmartService {
       fbclid: string | null; productName: string | null; value: number;
     },
   ): Promise<Lead | null> {
-    const stages = await this.crmStages.findAll(customerId);
+    const crm = await this.crmBoards.destino(customerId, 'hotmart');
+    const stages = await this.crmStages.findAll(customerId, crm);
     let stage =
       outcome.kind === 'won' ? stages.find(s => s.kind === 'won') :
       outcome.kind === 'lost' ? stages.find(s => s.kind === 'lost') :
@@ -237,7 +240,7 @@ export class HotmartService {
 
     // Etapa pendente ainda não existe nesta conta — cria agora, no fim do board.
     if (!stage && outcome.kind === 'pending') {
-      stage = await this.crmStages.create(customerId, outcome.stageLabel, '#f59e0b', false);
+      stage = await this.crmStages.create(customerId, outcome.stageLabel, '#f59e0b', false, crm);
     }
     if (!stage) return null;
 
