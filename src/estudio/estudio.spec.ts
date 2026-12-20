@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { AvaliacaoSalva } from './estudio-banco';
 import { EstudioColetaService } from './estudio-coleta.service';
-import { coletaAutomaticaLigada, impressao, inicioJanelaColeta, itemDaPeca } from './estudio-util';
+import { coletaAutomaticaLigada, impressao, inicioJanelaColeta, itemDaPeca, quinzenaDoPlano } from './estudio-util';
 import { EstudioService } from './estudio.service';
 import { limparArroba } from './instagram-coleta';
 import { extrairJson } from './radar-ia';
@@ -24,21 +24,38 @@ describe('Estúdio: funções puras', () => {
     expect(impressao([['c1__4x5.png', 2000]])).not.toBe(a);
   });
 
-  it('inicioJanelaColeta é a segunda às 6h de Brasília (9h UTC) da semana', () => {
+  it('inicioJanelaColeta é a segunda às 6h de Brasília (9h UTC) que abre a quinzena', () => {
     const j = (iso: string) => inicioJanelaColeta(new Date(iso)).toISOString();
     expect(j('2026-12-09T15:00:00Z')).toBe('2026-12-07T09:00:00.000Z'); // quarta
     expect(j('2026-12-07T09:00:00Z')).toBe('2026-12-07T09:00:00.000Z'); // segunda, 6h
-    expect(j('2026-12-07T08:59:00Z')).toBe('2026-11-30T09:00:00.000Z'); // segunda, 5h59: ainda a semana anterior
+    expect(j('2026-12-07T08:59:00Z')).toBe('2026-11-23T09:00:00.000Z'); // segunda, 5h59: ainda a quinzena anterior
     expect(j('2026-12-14T02:00:00Z')).toBe('2026-12-07T09:00:00.000Z'); // domingo 23h em Brasília
+    expect(j('2026-12-20T12:00:00Z')).toBe('2026-12-07T09:00:00.000Z'); // segunda semana da quinzena
+    expect(j('2026-12-21T09:00:00Z')).toBe('2026-12-21T09:00:00.000Z'); // a próxima
+    expect(j('2027-01-05T12:00:00Z')).toBe('2027-01-04T09:00:00.000Z');
   });
 
-  it('vence: uma vez por semana, e nova tentativa 20 h depois de um erro', () => {
+  it('quinzenaDoPlano vai de hoje até a véspera da virada (ou da seguinte, se faltar menos de 7 dias)', () => {
+    expect(quinzenaDoPlano('2026-12-21')).toEqual({ inicio: '2026-12-21', fim: '2027-01-03' });
+    expect(quinzenaDoPlano('2026-12-14')).toEqual({ inicio: '2026-12-14', fim: '2026-12-20' });
+    expect(quinzenaDoPlano('2026-12-16')).toEqual({ inicio: '2026-12-16', fim: '2027-01-03' });
+    expect(quinzenaDoPlano('2026-12-20')).toEqual({ inicio: '2026-12-20', fim: '2027-01-03' });
+  });
+
+  it('vence: uma vez por quinzena, e nova tentativa 20 h depois de um erro', () => {
     const agora = new Date('2026-12-09T15:00:00Z');
     expect(EstudioColetaService.vence(undefined, agora)).toBe(true);
     expect(EstudioColetaService.vence({ okEm: '2026-12-07T10:00:00Z', tentativaEm: '2026-12-07T10:00:00Z' }, agora)).toBe(false);
     expect(EstudioColetaService.vence({ okEm: '2026-12-01T10:00:00Z', tentativaEm: '2026-12-01T10:00:00Z' }, agora)).toBe(true);
     expect(EstudioColetaService.vence({ okEm: '2026-12-01T10:00:00Z', tentativaEm: '2026-12-09T10:00:00Z' }, agora)).toBe(false);
     expect(EstudioColetaService.vence({ okEm: '2026-12-01T10:00:00Z', tentativaEm: '2026-12-08T18:00:00Z' }, agora)).toBe(true);
+    // Na segunda semana da quinzena não roda de novo.
+    expect(EstudioColetaService.vence({ okEm: '2026-12-07T10:00:00Z', tentativaEm: '2026-12-07T10:00:00Z' }, new Date('2026-12-16T12:00:00Z'))).toBe(false);
+    expect(EstudioColetaService.vence({ okEm: '2026-12-07T10:00:00Z', tentativaEm: '2026-12-07T10:00:00Z' }, new Date('2026-12-21T10:00:00Z'))).toBe(true);
+    // Plano feito no domingo antes da virada vai até a seguinte: a segunda não refaz, a outra virada sim.
+    const domingo = { okEm: '2026-12-20T13:00:00Z', tentativaEm: '2026-12-20T13:00:00Z', planoAte: '2027-01-03' };
+    expect(EstudioColetaService.vence(domingo, new Date('2026-12-21T10:00:00Z'))).toBe(false);
+    expect(EstudioColetaService.vence(domingo, new Date('2027-01-04T10:00:00Z'))).toBe(true);
   });
 
   it('coletaAutomaticaLigada: só no servidor http, ligada no Render ou pela variável', () => {

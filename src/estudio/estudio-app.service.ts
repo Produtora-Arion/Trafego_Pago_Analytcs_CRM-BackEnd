@@ -94,7 +94,7 @@ const OBJETIVOS_POST: Record<string, string> = {
   divulgar: 'Divulgar algo específico da semana (novidade, evento, serviço)',
 };
 const ID_POST = /^P\d{1,2}$/;
-const ID_ROTEIRO = /^R\d{1,2}$/;
+const ID_ROTEIRO = /^R\d{1,3}$/;
 const TIPOS_MODELO = ['imagem', 'carrossel', 'video'];
 const RESERVADOS_MODELO = new Set(['previas', 'novo']);
 const MODELO: Record<string, any> = Object.fromEntries(MODELOS_ESTUDIO.map((m) => [m.id, m]));
@@ -1193,7 +1193,7 @@ export class EstudioAppService {
       `Código da semana: **${s.codigo}**. Cada postagem: ${s.codigo}-P1, ${s.codigo}-P2… na ordem do calendário (segunda primeiro).\n` +
       `Objetivo de toda postagem: trazer clientes (conversa no Direct, no WhatsApp ou clique no link da bio), com conteúdo que o público quer ver.\n` +
       `Perfis: Instagram ${insta}${social.tiktok ? ` · TikTok ${social.tiktok}` : ''}. ` +
-      `Ler antes: \`${PASTAS.postagens}/estrategia.md\`, \`${PASTAS.postagens}/radar.json\` (Radar de conteúdo: perguntas dos comentários, o que trouxe seguidor, o que bomba nos perfis do nicho e roteiros prontos; se tiver mais de 7 dias ou não existir, atualizar antes com o modo radar), \`${PASTAS.postagens}/dados/dados.json\` (se houver), os prints de \`${PASTAS.postagens}/prints/\` e o plano.json das últimas semanas.\n` +
+      `Ler antes: \`${PASTAS.postagens}/estrategia.md\`, \`${PASTAS.postagens}/radar.json\` (Radar de conteúdo: perguntas dos comentários, o que trouxe seguidor, o que bomba nos perfis do nicho e roteiros prontos; se tiver 14 dias ou mais ou não existir, atualizar antes com o modo radar), \`${PASTAS.postagens}/dados/dados.json\` (se houver), os prints de \`${PASTAS.postagens}/prints/\` e o plano.json das últimas semanas.\n` +
       `Entregar nesta pasta: \`plano.json\` (o calendário; formato em CLAUDE.md › Postagens), as artes \`p1-<assunto>.html\`… renderizadas e \`roteiros.md\` quando houver vídeo.\n\n${blocos}`;
     await this.gravarTexto(junta(dir, 'briefing.md'), md);
     const st = await this.lerJson<any>(junta(dir, 'status.json'), {});

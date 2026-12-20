@@ -31,18 +31,37 @@ export function coletaAutomaticaLigada(get: (k: string) => string | undefined): 
   return !!get('RENDER');
 }
 
+/** O radar e a coleta do Instagram rodam a cada 14 dias (uma quinzena: 2 semanas, de segunda a domingo). */
+export const DIAS_CICLO = 14;
+/** A primeira quinzena: segunda, 7/12/2026, às 6h de Brasília (9h UTC; o Brasil não tem horário de verão). */
+const ANCORA_CICLO = Date.UTC(2026, 11, 7, 9, 0, 0);
+
 /**
- * Início da "semana de coleta": segunda-feira às 6h de Brasília (9h UTC; o Brasil não tem horário de verão).
- * Antes disso, ainda vale a segunda anterior.
+ * Início da quinzena de coleta: uma segunda-feira às 6h de Brasília, de 14 em 14 dias a partir de 7/12/2026.
+ * Antes das 6h da segunda que abre a quinzena, ainda vale a anterior.
  */
 export function inicioJanelaColeta(agora: Date = new Date()): Date {
-  const hoje = agora.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
-  const [a, m, d] = hoje.split('-').map(Number);
-  const diaSemana = new Date(Date.UTC(a, m - 1, d)).getUTCDay();
-  const segunda = new Date(Date.UTC(a, m - 1, d - ((diaSemana + 6) % 7), 9, 0, 0));
-  if (segunda.getTime() > agora.getTime()) segunda.setUTCDate(segunda.getUTCDate() - 7);
-  return segunda;
+  const passo = DIAS_CICLO * 864e5;
+  return new Date(ANCORA_CICLO + Math.floor((agora.getTime() - ANCORA_CICLO) / passo) * passo);
 }
+
+/** Folga mínima do plano: com a próxima virada (segunda) a menos de 7 dias, o plano vai até a virada seguinte. */
+export const FOLGA_PLANO = 7;
+
+/**
+ * Dias do plano (AAAA-MM-DD): de hoje até a véspera da próxima virada de quinzena. Se a virada estiver a menos
+ * de 7 dias, vai até a véspera da seguinte (o plano tem de 7 a 20 dias) e a virada logo depois não o refaz.
+ */
+export function quinzenaDoPlano(hoje: string = hojeBrasil()) {
+  const meioDia = new Date(`${hoje}T12:00:00Z`);
+  const virada = new Date(inicioJanelaColeta(meioDia).getTime() + DIAS_CICLO * 864e5).toISOString().slice(0, 10);
+  let dias = Math.round((Date.parse(`${virada}T12:00:00Z`) - meioDia.getTime()) / 864e5);
+  if (dias < FOLGA_PLANO) dias += DIAS_CICLO;
+  return { inicio: hoje, fim: diasAntes(hoje, -(dias - 1)) };
+}
+
+/** O plano que vai até `ate` ainda cobre a semana que começa em `hoje`? (Então a coleta automática espera.) */
+export const planoCobre = (ate: string | undefined, hoje: string) => !!ate && ate >= diasAntes(hoje, -(FOLGA_PLANO - 1));
 
 export const PASTAS = {
   criativos: 'criativos',
@@ -80,7 +99,7 @@ export const STATUS_PRODUTO: Record<string, string> = {
 };
 
 /** Data de hoje (AAAA-MM-DD) em Brasília. */
-export const hojeBrasil = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+export const hojeBrasil = (quando: Date = new Date()) => quando.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -192,8 +211,123 @@ export function normalizarPlano(p: any) {
   };
 }
 
-const ID_ROTEIRO = /^R\d{1,2}$/;
-/** radar.json (Radar de conteúdo do Estúdio): perfis do nicho, o que trouxe seguidor, perguntas e roteiros. */
+const ID_ROTEIRO = /^R\d{1,3}$/;
+const HORA = /^([01]?\d|2[0-3])[:h]([0-5]\d)$/;
+export const PILARES_PAUTA = ['alcance', 'conexao', 'autoridade', 'conversao'] as const;
+export const ESTILOS_PAUTA = [
+  'fala-camera', 'fala-editada', 'audio-ilustrado', 'texto-narracao', 'bastidor', 'sem-rosto', 'resposta-comentario', 'tendencia', 'arte',
+] as const;
+export const OBJETIVOS_PAUTA = ['compartilhar', 'salvar', 'seguir', 'comentar', 'conversa'] as const;
+export const STATUS_PAUTA = ['proposta', 'aprovada', 'descartada', 'produzida'] as const;
+const sem = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const umDe = <T extends readonly string[]>(lista: T, v: unknown): T[number] | '' => {
+  const s = sem(texto1(v));
+  return (lista as readonly string[]).includes(s) ? (s as T[number]) : '';
+};
+const textos = (v: unknown, n = 20) => (Array.isArray(v) ? v.map(texto1).filter(Boolean).slice(0, n) : []);
+
+/** Uma parte do roteiro (tempo, card ou tela). */
+function normalizarParte(p: any) {
+  return {
+    rotulo: texto1(p.rotulo ?? p.tempo),
+    fala: texto1(p.fala),
+    tela: texto1(p.tela ?? p.texto),
+    cena: texto1(p.cena ?? p.imagem ?? p.visual),
+    figurinha: texto1(p.figurinha),
+  };
+}
+
+/**
+ * Uma pauta do radar (v2: dia, pilar, estilo, 2 ganchos, status) ou um roteiro do radar v1 (sem dia).
+ * O roteiro completo (partes, legenda, kit) vem junto quando já foi escrito.
+ */
+export function normalizarPauta(x: any, id: string) {
+  const partes = (Array.isArray(x.partes) ? x.partes : [])
+    .map((p: any) => (typeof p === 'string' ? { tela: p } : p))
+    .filter((p: any) => p && typeof p === 'object')
+    .map(normalizarParte);
+  const ganchos = textos(x.ganchos, 3);
+  const gancho = texto1(x.gancho) || ganchos[0] || '';
+  if (gancho && !ganchos.includes(gancho)) ganchos.unshift(gancho);
+  const formato = TIPOS_POST[x.formato] ? x.formato : 'post';
+  const redes = (Array.isArray(x.rede) ? x.rede : Array.isArray(x.redes) ? x.redes : []).filter((r: string) => ['instagram', 'tiktok'].includes(r));
+  const hora = HORA.exec(texto1(x.hora));
+  const kit = x.kit && typeof x.kit === 'object' ? x.kit : null;
+  const loop = x.loop && typeof x.loop === 'object' ? x.loop : null;
+  return {
+    id,
+    dia: DATA.test(x.dia ?? '') ? x.dia : '',
+    hora: hora ? `${hora[1].padStart(2, '0')}:${hora[2]}` : '',
+    formato,
+    rede: redes.length ? [...new Set(redes)] : [formato === 'tiktok' ? 'tiktok' : 'instagram'],
+    pilar: umDe(PILARES_PAUTA, x.pilar),
+    estilo: umDe(ESTILOS_PAUTA, x.estilo),
+    objetivo: umDe(OBJETIVOS_PAUTA, x.objetivo),
+    status: umDe(STATUS_PAUTA, x.status) || 'proposta',
+    serie: x.serie === true,
+    produto: texto1(x.produto) || 'empresa',
+    titulo: texto1(x.titulo),
+    gancho,
+    ganchos: ganchos.slice(0, 3),
+    precisaGravar: typeof x.precisaGravar === 'boolean' ? x.precisaGravar : null,
+    duracao: texto1(x.duracao),
+    partes,
+    roteiro: texto1(x.roteiro),
+    legenda: texto1(x.legenda),
+    cta: texto1(x.cta),
+    hashtags: texto1(x.hashtags),
+    edicao: texto1(x.edicao),
+    loop: loop ? { aberto: texto1(loop.aberto), fechamento: texto1(loop.fechamento) } : null,
+    kit: kit
+      ? {
+          local: texto1(kit.local),
+          enquadramento: texto1(kit.enquadramento),
+          roupa: texto1(kit.roupa),
+          tomadas: textos(kit.tomadas, 12),
+          teleprompter: texto1(kit.teleprompter),
+        }
+      : null,
+    fonte: texto1(x.fonte),
+    porque: texto1(x.porque),
+    /** Quando o roteiro completo foi escrito (vazio = só a pauta). */
+    roteiroEm: texto1(x.roteiroEm),
+    editadoEm: texto1(x.editadoEm),
+  };
+}
+
+export type Pauta = ReturnType<typeof normalizarPauta>;
+
+/** O que identifica uma versão do radar (as edições e os roteiros valem só para ela). */
+export const chaveRadar = (r: any) => texto1(r?.atualizadoEm) || texto1(r?.atualizado);
+
+/** Campos que a equipe pode mudar numa pauta pelo site. */
+export const CAMPOS_EDITAVEIS = [
+  'titulo', 'gancho', 'ganchos', 'dia', 'hora', 'formato', 'pilar', 'estilo', 'objetivo', 'status', 'porque',
+  'partes', 'legenda', 'cta', 'hashtags', 'duracao', 'edicao',
+] as const;
+
+/** Mudança numa pauta: uma edição do site ou um roteiro escrito pelo Claude (em = quando; a mais nova vale por cima). */
+export interface RemendoPauta {
+  id: string;
+  em: string;
+  campos: Record<string, unknown>;
+}
+
+/** Aplica as edições e os roteiros, do mais velho ao mais novo, e normaliza de novo. */
+export function aplicarRemendos<T extends { roteiros: Pauta[] }>(radar: T, remendos: RemendoPauta[]): T {
+  if (!remendos.length) return radar;
+  const ordem = [...remendos].sort((a, b) => a.em.localeCompare(b.em));
+  const roteiros = radar.roteiros.map((p) => {
+    const meus = ordem.filter((r) => r.id === p.id);
+    if (!meus.length) return p;
+    let atual: any = { ...p };
+    for (const r of meus) atual = { ...atual, ...r.campos };
+    return normalizarPauta(atual, p.id);
+  });
+  return { ...radar, roteiros };
+}
+
+/** radar.json (Radar de conteúdo do Estúdio). v2: plano da quinzena com pautas por dia; v1: roteiros soltos. */
 export function normalizarRadar(r: any) {
   if (!r || typeof r !== 'object') return null;
   const vistos = new Set<string>();
@@ -201,34 +335,41 @@ export function normalizarRadar(r: any) {
     let id = ID_ROTEIRO.test(String(x.id ?? '').toUpperCase()) ? String(x.id).toUpperCase() : `R${i + 1}`;
     if (vistos.has(id)) id = `R${i + 1}`;
     vistos.add(id);
-    const partes = (Array.isArray(x.partes) ? x.partes : [])
-      .map((p: any) => (typeof p === 'string' ? { tela: p } : p))
-      .filter((p: any) => p && typeof p === 'object')
-      .map((p: any) => ({
-        rotulo: texto1(p.rotulo ?? p.tempo),
-        fala: texto1(p.fala),
-        tela: texto1(p.tela ?? p.texto),
-        cena: texto1(p.cena ?? p.imagem ?? p.visual),
-        figurinha: texto1(p.figurinha),
-      }));
-    return {
-      id,
-      formato: TIPOS_POST[x.formato] ? x.formato : 'post',
-      produto: texto1(x.produto) || 'empresa',
-      titulo: texto1(x.titulo),
-      gancho: texto1(x.gancho),
-      partes,
-      roteiro: texto1(x.roteiro),
-      legenda: texto1(x.legenda),
-      cta: texto1(x.cta),
-      hashtags: texto1(x.hashtags),
-      fonte: texto1(x.fonte),
-      porque: texto1(x.porque),
-    };
+    return normalizarPauta(x, id);
   });
   const seg = r.seguidores && typeof r.seguidores === 'object' ? r.seguidores : {};
+  const q = r.quinzena && typeof r.quinzena === 'object' ? r.quinzena : {};
+  const serie = r.serie && typeof r.serie === 'object' ? r.serie : null;
+  const link = (u: unknown) => (/^https?:\/\//i.test(texto1(u)) ? texto1(u) : '');
   return {
-    atualizado: DATA.test(r.atualizado ?? '') ? r.atualizado : '',
+    versao: Number(r.versao) === 2 ? 2 : 1,
+    atualizado: DATA.test(r.atualizado ?? '') ? r.atualizado : DATA.test(texto1(r.atualizadoEm).slice(0, 10)) ? texto1(r.atualizadoEm).slice(0, 10) : '',
+    atualizadoEm: Number.isFinite(Date.parse(texto1(r.atualizadoEm))) ? texto1(r.atualizadoEm) : '',
+    quinzena: DATA.test(q.inicio ?? '') && DATA.test(q.fim ?? '') ? { inicio: q.inicio as string, fim: q.fim as string } : null,
+    origem: texto1(r.origem),
+    modelo: texto1(r.modelo),
+    decisoes: textos(r.decisoes, 8),
+    emAlta: objs(r.emAlta)
+      .map((x) => ({ tema: texto1(x.tema), porque: texto1(x.porque), sinal: texto1(x.sinal), numero: texto1(x.numero) }))
+      .filter((x) => x.tema)
+      .slice(0, 6),
+    serie: serie && texto1(serie.nome) ? { nome: texto1(serie.nome), ideia: texto1(serie.ideia), dia: texto1(serie.dia) } : null,
+    blog: objs(r.blog)
+      .map((x) => ({
+        titulo: texto1(x.titulo),
+        tese: texto1(x.tese),
+        palavraChave: texto1(x.palavraChave),
+        buscas: Number.isFinite(Number(x.buscas)) && x.buscas !== '' && x.buscas != null ? Number(x.buscas) : null,
+        porque: texto1(x.porque),
+        produto: texto1(x.produto) || 'empresa',
+      }))
+      .filter((x) => x.titulo)
+      .slice(0, 8),
+    novidades: objs(r.novidades)
+      .map((x) => ({ titulo: texto1(x.titulo), resumo: texto1(x.resumo), fonte: link(x.fonte), pauta: texto1(x.pauta) }))
+      .filter((x) => x.titulo)
+      .slice(0, 8),
+    sementes: textos(r.sementes, 12),
     resumo: texto1(r.resumo),
     concorrentes: objs(r.concorrentes)
       .map((x) => ({

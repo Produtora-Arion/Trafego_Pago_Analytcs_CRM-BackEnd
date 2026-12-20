@@ -12,7 +12,8 @@ import { EstudioBanco, TrabalhoSalvo } from './estudio-banco';
 export const ACOES_TRABALHO: Record<string, string> = {
   ajustes: 'Aplicar os ajustes da semana',
   'ajustes-postagens': 'Aplicar os ajustes das postagens',
-  radar: 'Atualizar o radar de conteúdo',
+  radar: 'Escrever o plano da quinzena (radar de conteúdo)',
+  roteiro: 'Escrever o roteiro de uma pauta do radar',
   render: 'Gerar as imagens da semana',
   'render-postagens': 'Gerar as imagens das postagens',
   modelos: 'Refazer as prévias dos modelos',
@@ -59,6 +60,9 @@ export class EstudioTrabalhosService {
       nome: ACOES_TRABALHO[t.acao] ?? t.acao,
       inicio: t.params?.inicio ?? '',
       produto: t.params?.produto ?? '',
+      /** Pauta do radar (pedidos de roteiro). */
+      pauta: typeof t.params?.id === 'string' ? t.params.id : '',
+      ajuste: !!t.params?.instrucao,
       status: naFila ? 'rodando' : t.status === 'parado' ? 'erro' : t.status,
       naFila,
       inicioEm: Date.parse(t.iniciadoEm ?? t.criadoEm),

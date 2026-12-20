@@ -1,17 +1,19 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Anthropic from '@anthropic-ai/sdk';
 import { randomBytes } from 'crypto';
+import { GoogleAdsService } from '../google-ads/google-ads.service';
 import { WebhookConfigService } from '../webhook-config/webhook-config.service';
 import { EstudioBanco } from './estudio-banco';
-import { EstudioService } from './estudio.service';
-import { coletaAutomaticaLigada, hojeBrasil, inicioJanelaColeta, normalizarRadar, texto1 } from './estudio-util';
+import { ContextoCliente, EstudioRadarService } from './estudio-radar.service';
+import { ClienteEstudio, EstudioService } from './estudio.service';
+import { DIAS_CICLO, coletaAutomaticaLigada, hojeBrasil, impressao, inicioJanelaColeta, planoCobre, quinzenaDoPlano, texto1 } from './estudio-util';
 import { ErroColeta, HistoricoNicho, baixarImagem, coletarInstagram, lerConcorrentes, limparArroba } from './instagram-coleta';
-import { MODELO_PADRAO, UsoIa, escreverRadar, sugerirPerfisDoNicho } from './radar-ia';
+import { Busca, montarDiagnostico } from './radar-diagnostico';
+import { UsoIa, somarUso, sugerirPerfisDoNicho, sugerirSementes, usoVazio } from './radar-ia';
 
 /** O registro de uma rodada (estudio_coletas, tipo "execucao"). */
 export interface Execucao {
-  origem: 'semanal' | 'manual';
+  origem: 'semanal' | 'quinzenal' | 'manual';
   emAndamento: boolean;
   tentativaEm: string;
   fimEm?: string;
@@ -19,6 +21,8 @@ export interface Execucao {
   okEm?: string;
   /** Última vez que o Claude escreveu o radar. */
   radarEm?: string;
+  /** Até que dia vai o último plano pedido (AAAA-MM-DD). */
+  planoAte?: string;
   status?: 'ok' | 'parcial' | 'erro';
   codigo?: string;
   erro?: string;
@@ -34,9 +38,13 @@ const ESPERA_ERRO = 20 * HORA;
 const DIAS_BUSCA_NICHO = 28;
 
 /**
- * Coleta semanal do servidor: toda segunda de manhã (Brasília), para cada cliente com a Meta
- * conectada e ligado a uma pasta do Estúdio, lê o Instagram (perfil, posts, comentários e perfis
- * do nicho) e, com a chave da API do Claude, escreve o Radar de conteúdo. Um cliente por vez.
+ * Coleta quinzenal do servidor: a cada 14 dias, na segunda de manhã (Brasília), para cada cliente com a
+ * Meta conectada e ligado a uma pasta do Estúdio:
+ * 1. lê o Instagram (perfil, posts, comentários) e os perfis do nicho (Business Discovery);
+ * 2. mede no Google o que o público procura (Planejador de palavras-chave, volume e tendência);
+ * 3. calcula o diagnóstico no código (sem IA): nota dos posts, melhores e piores, ganchos, perguntas, nicho;
+ * 4. pede o plano da quinzena: ao computador do estúdio (Claude Code com a assinatura, padrão) ou à API.
+ * Um cliente por vez.
  *
  * Tudo vai para o banco (estudio_coletas / estudio_midias); o Drive continua só leitura. O site
  * mostra o mais novo entre o que o servidor coletou e o que o Estúdio gravou no Drive.
@@ -45,8 +53,6 @@ const DIAS_BUSCA_NICHO = 28;
 export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger('EstudioColeta');
   private readonly automatica: boolean;
-  private readonly ia: Anthropic | null;
-  private readonly modelo: string;
   private readonly dono = randomBytes(6).toString('hex');
   private readonly rodando = new Map<string, Promise<Execucao>>();
   private timers: NodeJS.Timeout[] = [];
@@ -57,17 +63,19 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
     private readonly banco: EstudioBanco,
     private readonly estudio: EstudioService,
     private readonly webhookConfig: WebhookConfigService,
+    private readonly radar: EstudioRadarService,
+    private readonly googleAds: GoogleAdsService,
   ) {
-    const get = (k: string) => config.get<string>(k);
-    const chave = get('ANTHROPIC_API_KEY')?.trim();
-    this.ia = chave ? new Anthropic({ apiKey: chave }) : null;
-    this.modelo = get('ESTUDIO_CLAUDE_MODELO')?.trim() || MODELO_PADRAO;
-    this.automatica = coletaAutomaticaLigada(get);
+    this.automatica = coletaAutomaticaLigada((k: string) => config.get<string>(k));
+  }
+
+  private get ia() {
+    return this.radar.ia;
   }
 
   onApplicationBootstrap() {
     if (!this.automatica) return;
-    this.logger.warn(`Coleta semanal do Estúdio ligada (Instagram${this.ia ? ` + Radar com ${this.modelo}` : '; Radar sem a chave do Claude'})`);
+    this.logger.warn(`Coleta quinzenal do Estúdio ligada (Instagram, Google, diagnóstico e plano: computador do estúdio${this.ia ? ` ou API com ${this.radar.modelos.plano}` : ''})`);
     const primeira = setTimeout(() => void this.verificar(), 3 * MIN);
     const periodica = setInterval(() => void this.verificar(), 30 * MIN);
     primeira.unref?.();
@@ -85,11 +93,13 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
 
   // ── agenda ────────────────────────────────────────────────────────────────
 
-  /** Está na hora deste cliente? (ainda não coletou nesta semana e não falhou nas últimas 20 h) */
+  /** Está na hora deste cliente? (ainda não coletou nesta quinzena e não falhou nas últimas 20 h) */
   static vence(ex: Partial<Execucao> | undefined, agora = new Date()): boolean {
     const janela = inicioJanelaColeta(agora).getTime();
     const ok = Date.parse(ex?.okEm ?? '') || 0;
     if (ok >= janela) return false;
+    // Plano feito pouco antes da virada (vai até a virada seguinte): não refaz agora.
+    if (planoCobre(ex?.planoAte, hojeBrasil(agora))) return false;
     const tentativa = Date.parse(ex?.tentativaEm ?? '') || 0;
     return tentativa < janela || agora.getTime() - tentativa >= ESPERA_ERRO;
   }
@@ -105,10 +115,10 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
       for (const { customerId } of clientes) {
         if (!(await this.estudio.clienteDo(customerId))) continue;
         if (!EstudioColetaService.vence(execucoes.get(customerId))) continue;
-        await this.atualizar(customerId, 'semanal');
+        await this.atualizar(customerId, 'quinzenal');
       }
     } catch (e) {
-      this.logger.warn(`Coleta semanal falhou: ${(e as Error).message}`);
+      this.logger.warn(`Coleta quinzenal falhou: ${(e as Error).message}`);
     } finally {
       if (comVez) await this.banco.soltarVez(this.dono).catch(() => undefined);
       this.ocupado = false;
@@ -118,7 +128,7 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
   // ── uma rodada ───────────────────────────────────────────────────────────
 
   /** Roda agora para um cliente (se já estiver rodando, devolve a mesma rodada). */
-  atualizar(customerId: string, origem: 'semanal' | 'manual'): Promise<Execucao> {
+  atualizar(customerId: string, origem: 'quinzenal' | 'manual'): Promise<Execucao> {
     const atual = this.rodando.get(customerId);
     if (atual) return atual;
     const p = this.executar(customerId, origem).finally(() => this.rodando.delete(customerId));
@@ -141,7 +151,9 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
     return {
       automatica: this.automatica,
       comIa: !!this.ia,
-      modelo: this.ia ? this.modelo : null,
+      modelo: this.ia ? this.radar.modelos.plano : null,
+      motor: await this.radar.situacaoMotor().catch(() => null),
+      dias: DIAS_CICLO,
       emAndamento: rodando,
       // Se o servidor reiniciou no meio de uma rodada, o registro ficou "em andamento": vale o que roda agora.
       ultima: ultima ? { ...ultima, emAndamento: rodando } : null,
@@ -154,13 +166,18 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
     if (!this.automatica) return null;
     const agora = Date.now();
     const janela = inicioJanelaColeta(new Date(agora)).getTime();
-    if ((Date.parse(ex?.okEm ?? '') || 0) >= janela) return new Date(janela + 7 * 24 * HORA).toISOString();
+    const passo = DIAS_CICLO * 24 * HORA;
+    if ((Date.parse(ex?.okEm ?? '') || 0) >= janela || planoCobre(ex?.planoAte, hojeBrasil(new Date(agora)))) {
+      let virada = janela + passo;
+      while (planoCobre(ex?.planoAte, hojeBrasil(new Date(virada)))) virada += passo;
+      return new Date(virada).toISOString();
+    }
     const tentativa = Date.parse(ex?.tentativaEm ?? '') || 0;
     if (tentativa < janela) return new Date(agora + 30 * MIN).toISOString();
     return new Date(Math.max(tentativa + ESPERA_ERRO, agora + 30 * MIN)).toISOString();
   }
 
-  private async executar(customerId: string, origem: 'semanal' | 'manual'): Promise<Execucao> {
+  private async executar(customerId: string, origem: 'quinzenal' | 'manual'): Promise<Execucao> {
     const anterior = await this.ultima(customerId).catch(() => null);
     const reg: Execucao = {
       ...(anterior ?? {}),
@@ -175,11 +192,9 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
       uso: undefined,
     };
     await this.banco.salvarColeta(customerId, 'execucao', reg);
-    const uso: UsoIa = { entrada: 0, saida: 0, buscas: 0 };
-    const somarUso = (u: UsoIa) => {
-      uso.entrada += u.entrada;
-      uso.saida += u.saida;
-      uso.buscas += u.buscas;
+    let uso: UsoIa = usoVazio();
+    const somar = (u: UsoIa) => {
+      uso = somarUso(uso, u);
     };
     try {
       const c = await this.estudio.clienteDo(customerId);
@@ -188,6 +203,7 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
       if (!token) throw new ErroColeta('Este cliente não tem a Meta conectada no painel (Conexões).', 'sem-meta');
       const hoje = hojeBrasil();
       const social = (await this.estudio.lerJson(`${c.pasta}/postagens/social.json`)) ?? {};
+      const ctx = await this.radar.contextoCliente(c);
 
       // 1) Instagram do cliente
       const r = await coletarInstagram({ token, arroba: texto1(c.ficha?.instagram), hoje });
@@ -232,13 +248,9 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
       const validos = (nichoBanco.validos ?? lista.length) as number;
       if (this.ia && (validos < 5 || Date.now() - buscouEm > DIAS_BUSCA_NICHO * 24 * HORA)) {
         try {
-          const sugestao = await sugerirPerfisDoNicho(
-            this.ia,
-            this.modelo,
-            await this.entradaRadar(c, hoje, r.dados, r.comentarios, null, null, social),
-            [...lista, ...daLista(nichoBanco.recusados)],
-          );
-          somarUso(sugestao.uso);
+          const sugestao = await sugerirPerfisDoNicho(this.ia, this.radar.modelos.plano, ctx, [...lista, ...daLista(nichoBanco.recusados)]);
+          somar(sugestao.uso);
+          await this.radar.registrarCusto(customerId, 'nicho', this.radar.modelos.plano, sugestao.uso);
           const candidatos = daLista(sugestao.perfis).filter((u) => !lista.includes(u));
           if (candidatos.length) {
             const teste = await lerConcorrentes(token, r.igId, candidatos, historico, hoje);
@@ -274,28 +286,51 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
         reg.passos.nicho = { ok: false, texto: 'Nenhum perfil do nicho na lista ainda.' };
       }
 
-      // 3) Radar escrito pelo Claude
-      if (this.ia) {
-        try {
-          const entrada = await this.entradaRadar(c, hoje, r.dados, r.comentarios, concorrentes, radarAnterior, social);
-          const { radar, uso: u } = await escreverRadar(this.ia, this.modelo, entrada);
-          somarUso(u);
-          const normal = normalizarRadar(radar);
-          if (!normal || (!normal.roteiros.length && !normal.perguntas.length)) throw new Error('O radar veio vazio.');
-          await this.banco.salvarColeta(customerId, 'radar', { ...radar, origem: 'servidor', modelo: this.modelo });
-          reg.radarEm = new Date().toISOString();
-          reg.passos.radar = {
-            ok: true,
-            texto: `${normal.roteiros.length} roteiros, ${normal.perguntas.length} perguntas e ${normal.concorrentes.length} perfis do nicho.`,
-          };
-        } catch (e) {
-          reg.passos.radar = { ok: false, texto: `O Claude não conseguiu escrever o radar: ${(e as Error).message}` };
-        }
-      } else {
-        reg.passos.radar = {
-          ok: false,
-          texto: 'Sem a chave da API do Claude (ANTHROPIC_API_KEY) no servidor: os números foram atualizados, e os roteiros continuam os do último radar do Estúdio.',
+      // 3) O que o público procura no Google (volume e tendência)
+      let buscas: Busca[] | null = null;
+      try {
+        const b = await this.buscasDoGoogle(customerId, c, ctx, radarAnterior);
+        buscas = b.termos;
+        if (b.uso) somar(b.uso);
+        reg.passos.buscas = {
+          ok: true,
+          texto: b.termos.length ? `${b.termos.length} buscas do Google medidas (${b.sementes.slice(0, 4).join(', ')}…).` : 'O Google não devolveu buscas para os termos do cliente.',
         };
+      } catch (e) {
+        reg.passos.buscas = { ok: false, texto: `As buscas do Google não vieram: ${(e as Error).message}` };
+      }
+
+      // 4) Diagnóstico no código (sem IA)
+      const [aprendizados, dadosCampanhas] = await Promise.all([
+        this.estudio.lerTexto(`${c.pasta}/aprendizados.md`).catch(() => null),
+        this.estudio.lerJson(`${c.pasta}/aprendizados/dados.json`).catch(() => null),
+      ]);
+      const diagnostico = montarDiagnostico({
+        hoje,
+        quinzena: quinzenaDoPlano(hoje),
+        dados: r.dados,
+        comentarios: r.comentarios,
+        concorrentes,
+        buscas,
+        aprendizados: aprendizados ?? '',
+        destaquesCampanhas: Array.isArray(dadosCampanhas?.destaques) ? dadosCampanhas.destaques : [],
+        pautasAnteriores: (Array.isArray(radarAnterior?.roteiros) ? radarAnterior.roteiros : []).map((x: any) => texto1(x?.titulo)),
+      });
+      await this.banco.salvarColeta(customerId, 'diagnostico', diagnostico);
+      reg.passos.diagnostico = {
+        ok: true,
+        texto: `${diagnostico.posts.analisados} posts com nota, ${diagnostico.perguntas.total} comentários lidos, ${diagnostico.nicho.length} perfis do nicho e ${diagnostico.buscas.termos.length} buscas.`,
+      };
+
+      // 5) Plano da quinzena (computador do estúdio ou API)
+      try {
+        const plano = await this.radar.gerarPlano(customerId, c, diagnostico, ctx);
+        if (plano.uso) somar(plano.uso);
+        if (plano.ok && plano.uso) reg.radarEm = new Date().toISOString();
+        if (plano.ok) reg.planoAte = diagnostico.quinzena.fim;
+        reg.passos.radar = { ok: plano.ok, texto: plano.texto };
+      } catch (e) {
+        reg.passos.radar = { ok: false, texto: `O Claude não conseguiu escrever o plano: ${(e as Error).message}` };
       }
       reg.status = Object.values(reg.passos).every((p) => p.ok) ? 'ok' : 'parcial';
     } catch (e) {
@@ -306,52 +341,45 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
     } finally {
       reg.emAndamento = false;
       reg.fimEm = new Date().toISOString();
-      if (uso.entrada || uso.saida) reg.uso = uso;
+      if (uso.entrada || uso.saida || uso.buscas) reg.uso = uso;
       await this.banco.salvarColeta(customerId, 'execucao', reg).catch(() => undefined);
     }
     return reg;
   }
 
-  /** O que o Claude recebe: a ficha, o perfil da empresa e dos produtos, os números e o radar anterior. */
-  private async entradaRadar(
-    c: { pasta: string; slug: string; ficha: any },
-    hoje: string,
-    dados: any,
-    comentarios: any,
-    concorrentes: any,
-    radarAnterior: any,
-    social: any,
-  ) {
-    const f = c.ficha ?? {};
-    const produtos = await this.estudio.produtosDoCliente(c);
-    const perfis = await Promise.all(
-      produtos
-        .filter((p) => p.status !== 'arquivado')
-        .slice(0, 4)
-        .map(async (p) => ({
-          slug: p.slug,
-          nome: p.nome,
-          resumo: p.resumo,
-          perfil: (await this.estudio.lerTexto(`${c.pasta}/produtos/${p.slug}/perfil.md`)) ?? '',
-        })),
-    );
-    const tiktok = texto1(social?.tiktok);
-    return {
-      hoje,
-      cliente: {
-        nome: texto1(f.nome) || c.pasta,
-        segmento: texto1(f.segmento),
-        cidade: texto1(f.cidade),
-        instagram: texto1(f.instagram),
-        tiktok,
-      },
-      formatos: ['reels', 'carrossel', 'post', 'stories', ...(tiktok ? ['tiktok'] : [])],
-      produtos: perfis,
-      perfilEmpresa: (await this.estudio.lerTexto(`${c.pasta}/perfil.md`)) ?? '',
-      dados,
-      comentarios,
-      concorrentes,
-      radarAnterior,
-    };
+  /**
+   * Buscas do Google pelo Planejador de palavras-chave. Sementes: as que o plano anterior sugeriu; na falta,
+   * o Claude barato escolhe uma vez (guardadas). Conta: a do Google Ads do cliente ou a conta do Planejador.
+   */
+  private async buscasDoGoogle(customerId: string, c: ClienteEstudio, ctx: ContextoCliente, radarAnterior: any) {
+    const salvo = (await this.banco.coleta<any>(customerId, 'buscas').catch(() => null))?.dados ?? {};
+    let uso: UsoIa | null = null;
+    let sementes = [
+      ...new Set(
+        [...(Array.isArray(radarAnterior?.sementes) ? radarAnterior.sementes : []), ...(Array.isArray(salvo.sementes) ? salvo.sementes : [])]
+          .map((x: unknown) => texto1(x).toLowerCase())
+          .filter((x: string) => x.length >= 3),
+      ),
+    ].slice(0, 10) as string[];
+    if (sementes.length < 3 && this.ia) {
+      const s = await sugerirSementes(this.ia, this.radar.modelos.barato, ctx);
+      uso = s.uso;
+      await this.radar.registrarCusto(customerId, 'sementes', this.radar.modelos.barato, s.uso);
+      sementes = [...new Set([...sementes, ...s.sementes])].slice(0, 10);
+    }
+    if (sementes.length < 3) {
+      sementes = [...new Set([...sementes, ctx.cliente.segmento, ...ctx.produtos.map((p) => p.nome)].map((x) => texto1(x).toLowerCase()).filter((x) => x.length >= 3))].slice(0, 10);
+    }
+    if (!sementes.length) return { termos: [] as Busca[], sementes, uso };
+    const conta = texto1(c.ficha?.contas?.googleAds).replace(/\D/g, '') || (await this.googleAds.contaParaPalavras());
+    if (!conta) throw new Error('nenhuma conta do Google Ads para usar o Planejador.');
+    const hash = impressao(sementes);
+    // Mesmas sementes há menos de 10 dias: usa o que já mediu (o volume é mensal).
+    if (salvo.hash === hash && Date.now() - (Date.parse(salvo.em ?? '') || 0) < 10 * 24 * HORA && Array.isArray(salvo.termos)) {
+      return { termos: salvo.termos as Busca[], sementes, uso };
+    }
+    const termos = await this.googleAds.ideiasDePalavras(conta, sementes, 40);
+    await this.banco.salvarColeta(customerId, 'buscas', { sementes, hash, em: new Date().toISOString(), termos });
+    return { termos, sementes, uso };
   }
 }

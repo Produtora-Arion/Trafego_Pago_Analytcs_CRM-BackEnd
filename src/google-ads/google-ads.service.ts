@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { GoogleAdsApi } from 'google-ads-api';
+import { GoogleAdsApi, enums } from 'google-ads-api';
 import { createHash } from 'crypto';
 
 /**
@@ -131,6 +131,55 @@ export class GoogleAdsService implements OnModuleInit {
       name: a.customer_client.descriptive_name,
       currency: a.customer_client.currency_code,
     }));
+  }
+
+  /**
+   * Planejador de palavras-chave (só leitura): ideias a partir das sementes, com o volume médio mensal
+   * no Brasil (português) e as buscas mês a mês (até 12, do mais antigo ao mais novo). Usado pelo
+   * Radar de conteúdo do Estúdio para saber o que o público procura no Google.
+   */
+  async ideiasDePalavras(customerId: string, sementes: string[], limite = 40) {
+    const id = this.numId(customerId, 'customerId');
+    const keywords = [
+      ...new Set(sementes.map((s) => String(s ?? '').trim().toLowerCase()).filter((s) => s.length >= 2 && s.length <= 80)),
+    ].slice(0, 10);
+    if (!keywords.length) return [];
+    const customer = this.getCustomer(id);
+    const r: any = await customer.keywordPlanIdeas.generateKeywordIdeas({
+      customer_id: id,
+      language: 'languageConstants/1014',
+      geo_target_constants: ['geoTargetConstants/2076'],
+      keyword_plan_network: enums.KeywordPlanNetwork.GOOGLE_SEARCH,
+      keyword_seed: { keywords },
+      page_size: Math.min(Math.max(limite, 1), 100),
+    } as any);
+    const lista: any[] = Array.isArray(r) ? r : (r?.results ?? []);
+    return lista
+      .map((x) => ({
+        termo: String(x?.text ?? '').trim(),
+        volume: x?.keyword_idea_metrics?.avg_monthly_searches != null ? Number(x.keyword_idea_metrics.avg_monthly_searches) : null,
+        meses: (Array.isArray(x?.keyword_idea_metrics?.monthly_search_volumes) ? x.keyword_idea_metrics.monthly_search_volumes : [])
+          .map((m: any) => Number(m?.monthly_searches ?? 0))
+          .filter((n: number) => Number.isFinite(n))
+          .slice(-12),
+      }))
+      .filter((x) => x.termo);
+  }
+
+  private contaPlanejador: Promise<string | null> | null = null;
+  /** Conta usada no Planejador quando o cliente não tem Google Ads: GOOGLE_KEYWORD_CUSTOMER_ID ou a primeira da MCC. */
+  contaParaPalavras(): Promise<string | null> {
+    const fixa = String(this.config.get<string>('GOOGLE_KEYWORD_CUSTOMER_ID') ?? '').replace(/\D/g, '');
+    if (fixa) return Promise.resolve(fixa);
+    if (!this.contaPlanejador) {
+      this.contaPlanejador = this.listManagedAccounts()
+        .then((l) => l[0]?.id ?? null)
+        .catch(() => {
+          this.contaPlanejador = null;
+          return null;
+        });
+    }
+    return this.contaPlanejador;
   }
 
   async getAccountOverview(customerId: string, dateRange = 'LAST_7_DAYS') {
