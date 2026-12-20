@@ -1,8 +1,9 @@
-import { Body, Controller, Get, NotFoundException, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AdminOnlyGuard, AuthUser, SupabaseAuthGuard } from '../auth/supabase-auth.guard';
 import { EstudioColetaService } from './estudio-coleta.service';
-import { AvaliarDto, VinculoDto } from './estudio.dto';
+import { EstudioRadarService } from './estudio-radar.service';
+import { AvaliarDto, EditarPautaDto, MotorRadarDto, RoteiroPautaDto, VinculoDto } from './estudio.dto';
 import { EstudioService } from './estudio.service';
 
 function isAdmin(req: any): boolean {
@@ -29,6 +30,7 @@ export class EstudioController {
   constructor(
     private readonly estudio: EstudioService,
     private readonly coleta: EstudioColetaService,
+    private readonly radarSvc: EstudioRadarService,
   ) {}
 
   @Get(':customerId')
@@ -53,7 +55,23 @@ export class EstudioController {
 
   @Get(':customerId/radar')
   radar(@Param('customerId') customerId: string, @Req() req: any) {
-    return this.estudio.radar(tenant(req, customerId));
+    return this.radarSvc.radarCompleto(tenant(req, customerId));
+  }
+
+  /** Edita uma pauta do radar direto (texto, dia, gancho escolhido, aprovar ou descartar). */
+  @Patch(':customerId/radar/pautas/:id')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  editarPauta(@Param('customerId') customerId: string, @Param('id') id: string, @Body() dto: EditarPautaDto) {
+    return this.radarSvc.editarPauta(customerId, id, dto.campos, dto.chave);
+  }
+
+  /** Escreve o roteiro de uma pauta ou, com instrução, ajusta só ela (computador do estúdio ou API). */
+  @Post(':customerId/radar/pautas/:id/roteiro')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  roteiroPauta(@Param('customerId') customerId: string, @Param('id') id: string, @Body() dto: RoteiroPautaDto) {
+    return this.radarSvc.roteiro(customerId, id, dto.instrucao ?? '');
   }
 
   /**
@@ -67,14 +85,14 @@ export class EstudioController {
     return this.estudio.avaliar(tenant(req, customerId), dto, { admin: isAdmin(req), email: u?.email ?? null });
   }
 
-  /** Coleta semanal do servidor (Instagram, perfis do nicho e Radar): situação e última rodada. */
+  /** Coleta quinzenal do servidor (Instagram, nicho, Google, diagnóstico e plano): situação e última rodada. */
   @Get(':customerId/coleta')
   @UseGuards(AdminOnlyGuard)
   situacaoColeta(@Param('customerId') customerId: string) {
     return this.coleta.situacao(customerId);
   }
 
-  /** Roda a coleta agora, sem esperar a segunda-feira (em segundo plano; o site acompanha pela rota acima). */
+  /** Roda a coleta agora, sem esperar a próxima quinzena (em segundo plano; o site acompanha pela rota acima). */
   @Post(':customerId/coleta')
   @UseGuards(AdminOnlyGuard)
   @Throttle({ default: { limit: 6, ttl: 60000 } })
@@ -91,6 +109,23 @@ export class EstudioController {
   @UseGuards(AdminOnlyGuard)
   vincular(@Param('customerId') customerId: string, @Body() dto: VinculoDto) {
     return this.estudio.vincular(customerId, dto.slug);
+  }
+}
+
+/** Quem escreve o radar de todos os clientes: o computador do estúdio (padrão, assinatura) ou a API. Só admin. */
+@Controller('estudio-radar-motor')
+@UseGuards(SupabaseAuthGuard, AdminOnlyGuard)
+export class EstudioRadarMotorController {
+  constructor(private readonly radarSvc: EstudioRadarService) {}
+
+  @Get()
+  situacao() {
+    return this.radarSvc.situacaoMotor();
+  }
+
+  @Put()
+  definir(@Body() dto: MotorRadarDto) {
+    return this.radarSvc.definirMotor(dto.motor);
   }
 }
 

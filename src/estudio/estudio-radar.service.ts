@@ -1,0 +1,363 @@
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import Anthropic from '@anthropic-ai/sdk';
+import { EstudioBanco } from './estudio-banco';
+import { EstudioTrabalhosService } from './estudio-trabalhos.service';
+import { ClienteEstudio, EstudioService } from './estudio.service';
+import {
+  CAMPOS_EDITAVEIS, Pauta, RemendoPauta, aplicarRemendos, chaveRadar, coletaAutomaticaLigada, hojeBrasil, inicioJanelaColeta,
+  lerJsonSeguro, texto1,
+} from './estudio-util';
+import { Diagnostico } from './radar-diagnostico';
+import { ClienteRadar, Modelos, ProdutoRadar, UsoIa, escreverPlano, escreverRoteiro, modelosDoAmbiente } from './radar-ia';
+
+export type MotorRadar = 'computador' | 'api';
+
+/** O que o Claude recebe sobre o cliente (igual para o plano e para os roteiros). */
+export interface ContextoCliente {
+  cliente: ClienteRadar;
+  produtos: ProdutoRadar[];
+  perfilEmpresa: string;
+  formatos: string[];
+  frequencia: string;
+  quemGrava: string;
+}
+
+interface CustoIa {
+  em: string;
+  etapa: string;
+  modelo: string;
+  custoUsd: number;
+  entrada: number;
+  saida: number;
+  cacheLeitura: number;
+  buscas: number;
+}
+
+const PASTA_ROTEIROS = 'radar-roteiros';
+const MAX_REMENDOS = 300;
+const corte = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : v);
+
+/**
+ * Radar de conteúdo v2 (Fase 1): quem escreve o plano da quinzena e os roteiros, as edições da equipe
+ * no site e o custo de IA por cliente.
+ *
+ * Motor ("radar-motor", vale para todos os clientes):
+ * - computador (padrão): o servidor coleta e calcula o diagnóstico de graça e põe o pedido na fila do
+ *   computador do estúdio, que roda o Claude Code com a assinatura (sem custo de API) e grava no Drive;
+ * - api: o servidor chama o Claude pela API (custo por token, registrado por cliente).
+ * Sem o computador configurado, usa a API (se houver chave); sem os dois, só os números são atualizados.
+ *
+ * Edições do site e roteiros escritos pela API ficam no banco ("radar-edicoes") como remendos sobre o
+ * radar da vez; os roteiros do computador ficam no Drive (postagens/radar-roteiros/<id>.json). Um radar
+ * novo começa sem remendos.
+ */
+@Injectable()
+export class EstudioRadarService {
+  private readonly logger = new Logger('EstudioRadar');
+  readonly ia: Anthropic | null;
+  readonly modelos: Modelos;
+  private readonly coletaAutomatica: boolean;
+  private readonly cacheDrive = new Map<string, { mod: number; json: any }>();
+
+  constructor(
+    config: ConfigService,
+    private readonly banco: EstudioBanco,
+    private readonly estudio: EstudioService,
+    private readonly trabalhos: EstudioTrabalhosService,
+  ) {
+    const get = (k: string) => config.get<string>(k);
+    const chave = get('ANTHROPIC_API_KEY')?.trim();
+    this.ia = chave ? new Anthropic({ apiKey: chave }) : null;
+    this.modelos = modelosDoAmbiente(get);
+    this.coletaAutomatica = coletaAutomaticaLigada(get);
+  }
+
+  // ── motor ──────────────────────────────────────────────────────────────────
+
+  async motor(): Promise<MotorRadar> {
+    const d = (await this.banco.coleta<{ motor?: string }>('_estudio', 'radar-motor').catch(() => null))?.dados;
+    return d?.motor === 'api' ? 'api' : 'computador';
+  }
+
+  async definirMotor(motor: MotorRadar) {
+    await this.banco.salvarColeta('_estudio', 'radar-motor', { motor: motor === 'api' ? 'api' : 'computador', em: new Date().toISOString() });
+    return this.situacaoMotor();
+  }
+
+  /** O motor escolhido e o que de fato vai rodar agora. */
+  async situacaoMotor() {
+    const [motor, pc] = await Promise.all([this.motor(), this.trabalhos.computador()]);
+    const usa: MotorRadar | null =
+      motor === 'computador' ? (pc.configurado ? 'computador' : this.ia ? 'api' : null) : this.ia ? 'api' : pc.configurado ? 'computador' : null;
+    return { motor, usa, computador: pc, comIa: !!this.ia, modelos: this.ia ? this.modelos : null };
+  }
+
+  // ── o cliente para o Claude ────────────────────────────────────────────────
+
+  async contextoCliente(c: ClienteEstudio): Promise<ContextoCliente> {
+    const f = c.ficha ?? {};
+    const [social, perfilEmpresa, produtos] = await Promise.all([
+      this.estudio.lerJson(`${c.pasta}/postagens/social.json`).then((s) => s ?? {}),
+      this.estudio.lerTexto(`${c.pasta}/perfil.md`).then((t) => t ?? ''),
+      this.estudio.produtosDoCliente(c),
+    ]);
+    const perfis = await Promise.all(
+      produtos
+        .filter((p) => p.status !== 'arquivado')
+        .slice(0, 4)
+        .map(async (p) => ({
+          slug: p.slug,
+          nome: p.nome,
+          resumo: p.resumo,
+          perfil: (await this.estudio.lerTexto(`${c.pasta}/produtos/${p.slug}/perfil.md`)) ?? '',
+        })),
+    );
+    const tiktok = texto1(social?.tiktok);
+    const freq = social?.frequencia && typeof social.frequencia === 'object' ? social.frequencia : null;
+    const conformidade = Array.isArray(f.conformidade) ? f.conformidade.map(texto1).join('; ') : texto1(f.conformidade);
+    return {
+      cliente: {
+        nome: texto1(f.nome) || c.pasta,
+        segmento: texto1(f.segmento),
+        cidade: texto1(f.cidade),
+        instagram: texto1(f.instagram),
+        tiktok,
+        conformidade,
+        responsavel: [texto1(f.responsavel), texto1(f.registro)].filter(Boolean).join(', '),
+      },
+      produtos: perfis,
+      perfilEmpresa,
+      formatos: ['reels', 'carrossel', 'post', 'stories', ...(tiktok ? ['tiktok'] : [])],
+      frequencia: freq
+        ? Object.entries(freq)
+            .filter(([, n]) => Number(n) > 0)
+            .map(([k, n]) => `${k} ${n}`)
+            .join(', ')
+        : '',
+      quemGrava: [texto1(social?.quemGrava), texto1(social?.observacoes)].filter(Boolean).join(' · ').slice(0, 600),
+    };
+  }
+
+  // ── plano da quinzena ──────────────────────────────────────────────────────
+
+  /** Escreve o plano (API) ou põe o pedido na fila do computador. Devolve o passo para o registro da coleta. */
+  async gerarPlano(
+    customerId: string,
+    c: ClienteEstudio,
+    diagnostico: Diagnostico,
+    ctx: ContextoCliente,
+  ): Promise<{ ok: boolean; texto: string; uso?: UsoIa; modelo?: string }> {
+    const m = await this.situacaoMotor();
+    if (m.usa === 'computador') {
+      try {
+        await this.trabalhos.pedir({
+          customerId,
+          slug: c.slug,
+          acao: 'radar',
+          params: { pasta: `${c.pasta}/postagens`, quinzena: diagnostico.quinzena, diagnostico },
+        });
+        return {
+          ok: true,
+          texto: `Diagnóstico pronto e plano pedido ao computador do estúdio (Claude Code com a assinatura, sem custo de API)${m.computador.online ? '' : '. O computador está desligado: o pedido espera na fila'}.`,
+        };
+      } catch (e) {
+        return { ok: false, texto: `Não deu para pedir o plano ao computador: ${(e as Error).message}` };
+      }
+    }
+    if (m.usa !== 'api' || !this.ia) {
+      return { ok: false, texto: 'Sem o computador do estúdio e sem a chave da API do Claude: os números foram atualizados, o plano não.' };
+    }
+    const { plano, uso } = await escreverPlano(this.ia, this.modelos, {
+      hoje: diagnostico.hoje,
+      quinzena: diagnostico.quinzena,
+      ...ctx,
+      diagnostico,
+    });
+    const radar = { ...plano, versao: 2, atualizado: diagnostico.hoje, atualizadoEm: new Date().toISOString(), quinzena: diagnostico.quinzena, origem: 'servidor', modelo: this.modelos.plano };
+    const pautas = Array.isArray(radar.roteiros) ? radar.roteiros.length : 0;
+    if (!pautas) throw new Error('O plano veio sem pautas.');
+    await this.banco.salvarColeta(customerId, 'radar', radar);
+    await this.registrarCusto(customerId, 'plano', this.modelos.plano, uso);
+    return { ok: true, texto: `Plano da quinzena com ${pautas} pautas (${this.modelos.plano}, US$ ${(uso.custoUsd ?? 0).toFixed(2)}).`, uso, modelo: this.modelos.plano };
+  }
+
+  // ── custo de IA por cliente ────────────────────────────────────────────────
+
+  async registrarCusto(customerId: string, etapa: string, modelo: string, uso: UsoIa) {
+    try {
+      const atual = (await this.banco.coleta<{ lista: CustoIa[] }>(customerId, 'custos-ia'))?.dados?.lista ?? [];
+      const item: CustoIa = {
+        em: new Date().toISOString(),
+        etapa,
+        modelo,
+        custoUsd: uso.custoUsd ?? 0,
+        entrada: uso.entrada,
+        saida: uso.saida,
+        cacheLeitura: uso.cacheLeitura ?? 0,
+        buscas: uso.buscas,
+      };
+      await this.banco.salvarColeta(customerId, 'custos-ia', { lista: [...atual, item].slice(-200) });
+    } catch (e) {
+      this.logger.warn(`Não deu para registrar o custo de IA (${customerId}): ${(e as Error).message}`);
+    }
+  }
+
+  private async custos(customerId: string, pedidos: any[]) {
+    const lista = (await this.banco.coleta<{ lista: CustoIa[] }>(customerId, 'custos-ia').catch(() => null))?.dados?.lista ?? [];
+    const desde = inicioJanelaColeta().getTime();
+    const daQuinzena = lista.filter((x) => Date.parse(x.em) >= desde);
+    const soma = (l: { custoUsd?: number | null }[]) => Math.round(l.reduce((s, x) => s + (Number(x.custoUsd) || 0), 0) * 100) / 100;
+    const doComputador = pedidos.filter((p) => (p.inicioEm ?? 0) >= desde);
+    return {
+      quinzenaApiUsd: soma(daQuinzena),
+      totalApiUsd: soma(lista),
+      /** Estimativa do Claude Code: com a assinatura, não é cobrado à parte. */
+      quinzenaComputadorUsd: soma(doComputador),
+      ultimos: lista.slice(-8).reverse(),
+    };
+  }
+
+  // ── radar completo para a tela ─────────────────────────────────────────────
+
+  /** Roteiros que o computador gravou no Drive (postagens/radar-roteiros/<id>.json) para este radar. */
+  private async remendosDoDrive(pasta: string, base: string): Promise<RemendoPauta[]> {
+    const dir = `${pasta}/postagens/${PASTA_ROTEIROS}`;
+    const arquivos = (await this.estudio.arquivos.listar(dir).catch(() => [])).filter((e) => !e.pasta && /^R\d{1,3}\.json$/i.test(e.nome));
+    const lidos = await Promise.all(
+      arquivos.map(async (e) => {
+        const rel = `${dir}/${e.nome}`;
+        const cache = this.cacheDrive.get(rel);
+        if (cache && cache.mod === e.modificado) return cache.json;
+        const json = lerJsonSeguro(await this.estudio.lerTexto(rel).catch(() => null));
+        this.cacheDrive.set(rel, { mod: e.modificado, json });
+        return json;
+      }),
+    );
+    return lidos
+      .filter((j) => j && typeof j === 'object' && texto1(j.base) === base && j.roteiro && typeof j.roteiro === 'object')
+      .map((j) => remendoDoRoteiro(String(j.id ?? '').toUpperCase(), texto1(j.em) || new Date(0).toISOString(), j.roteiro, j.pauta));
+  }
+
+  private async edicoes(customerId: string, base: string) {
+    const d = (await this.banco.coleta<{ base: string; remendos: RemendoPauta[] }>(customerId, 'radar-edicoes').catch(() => null))?.dados;
+    return d && d.base === base && Array.isArray(d.remendos) ? d.remendos : [];
+  }
+
+  private async salvarRemendo(customerId: string, base: string, r: RemendoPauta) {
+    const atuais = await this.edicoes(customerId, base);
+    await this.banco.salvarColeta(customerId, 'radar-edicoes', { base, remendos: [...atuais, r].slice(-MAX_REMENDOS) });
+  }
+
+  /** O que a tela do radar recebe: o radar (com as edições e os roteiros), o diagnóstico, o motor, os pedidos e o custo. */
+  async radarCompleto(customerId: string) {
+    const base: any = await this.estudio.radar(customerId);
+    if (!base?.vinculado) return base;
+    const c = await this.estudio.clienteDo(customerId);
+    const [diagB, diagDrive, motor, todos] = await Promise.all([
+      this.banco.coleta<Diagnostico>(customerId, 'diagnostico').catch(() => null),
+      c ? this.estudio.lerJson<Diagnostico>(`${c.pasta}/postagens/dados/diagnostico.json`).catch(() => null) : Promise.resolve(null),
+      this.situacaoMotor(),
+      this.trabalhos.lista(customerId),
+    ]);
+    let radar = base.radar;
+    const chave = radar ? chaveRadar(radar) : '';
+    if (radar && chave && c) {
+      const [doBanco, doDrive] = await Promise.all([this.edicoes(customerId, chave), this.remendosDoDrive(c.pasta, chave)]);
+      radar = aplicarRemendos(radar, [...doDrive, ...doBanco]);
+    }
+    const diagnostico =
+      diagB?.dados && (!diagDrive || texto1(diagB.dados.calculadoEm) >= texto1(diagDrive.calculadoEm)) ? diagB.dados : diagDrive;
+    const pedidos = todos.filter((t: any) => ['radar', 'roteiro'].includes(t.acao)).slice(0, 6);
+    return {
+      ...base,
+      radar,
+      chave,
+      diagnostico: diagnostico ?? null,
+      motor,
+      pedidos,
+      custos: await this.custos(customerId, pedidos),
+      automatico: this.coletaAutomatica && (motor.usa !== null),
+    };
+  }
+
+  // ── edições da equipe ──────────────────────────────────────────────────────
+
+  private async pautaAtual(customerId: string, id: string) {
+    const completo: any = await this.radarCompleto(customerId);
+    if (!completo?.vinculado) throw new NotFoundException(completo?.motivo ?? 'Este cliente não está ligado ao Estúdio.');
+    const radar = completo.radar;
+    if (!radar || !completo.chave) throw new NotFoundException('Este cliente ainda não tem radar.');
+    const pauta: Pauta | undefined = radar.roteiros.find((p: Pauta) => p.id === id);
+    if (!pauta) throw new NotFoundException('Pauta não encontrada neste radar (ele pode ter sido refeito).');
+    return { completo, pauta, chave: completo.chave as string };
+  }
+
+  /** Edita a pauta direto (texto, dia, gancho escolhido, status). */
+  async editarPauta(customerId: string, id: string, campos: Record<string, unknown>, chaveEsperada?: string) {
+    const pid = String(id ?? '').toUpperCase();
+    const { chave } = await this.pautaAtual(customerId, pid);
+    if (chaveEsperada && chaveEsperada !== chave) throw new BadRequestException('O radar foi refeito enquanto você editava. Recarregue a tela.');
+    const limpos: Record<string, unknown> = {};
+    for (const k of CAMPOS_EDITAVEIS) {
+      if (!(k in (campos ?? {}))) continue;
+      const v = (campos as any)[k];
+      if (k === 'partes') limpos.partes = Array.isArray(v) ? v.slice(0, 40).map((p: any) => (p && typeof p === 'object' ? Object.fromEntries(Object.entries(p).map(([a, b]) => [a, corte(b, 2000)])) : p)) : [];
+      else if (k === 'ganchos') limpos.ganchos = Array.isArray(v) ? v.slice(0, 3).map((g) => corte(g, 400)) : [];
+      else limpos[k] = corte(v, 6000);
+    }
+    if (!Object.keys(limpos).length) throw new BadRequestException('Nada para mudar.');
+    const em = new Date().toISOString();
+    await this.salvarRemendo(customerId, chave, { id: pid, em, campos: { ...limpos, editadoEm: em } });
+    return this.radarCompleto(customerId);
+  }
+
+  /** Escreve (ou ajusta, com instrução) o roteiro de uma pauta: na fila do computador ou pela API. */
+  async roteiro(customerId: string, id: string, instrucao = '') {
+    const pid = String(id ?? '').toUpperCase();
+    const { pauta, chave } = await this.pautaAtual(customerId, pid);
+    const c = await this.estudio.clienteDo(customerId);
+    if (!c) throw new NotFoundException('Este cliente não está ligado ao Estúdio.');
+    const pedido = texto1(instrucao).slice(0, 1500);
+    const m = await this.situacaoMotor();
+    if (m.usa === 'computador') {
+      const t = await this.trabalhos.pedir({
+        customerId,
+        slug: c.slug,
+        acao: 'roteiro',
+        params: { pasta: `${c.pasta}/postagens`, id: pid, base: chave, pauta, instrucao: pedido },
+      });
+      return { pedido: t, radar: await this.radarCompleto(customerId) };
+    }
+    if (m.usa !== 'api' || !this.ia) {
+      throw new BadRequestException('Sem o computador do estúdio e sem a chave da API do Claude não dá para escrever o roteiro.');
+    }
+    const ctx = await this.contextoCliente(c);
+    const diag = (await this.banco.coleta<Diagnostico>(customerId, 'diagnostico').catch(() => null))?.dados;
+    const { roteiro, uso } = await escreverRoteiro(this.ia, this.modelos, {
+      hoje: hojeBrasil(),
+      cliente: ctx.cliente,
+      produto: ctx.produtos.find((p) => p.slug === pauta.produto) ?? null,
+      perfilEmpresa: ctx.perfilEmpresa,
+      pauta,
+      instrucao: pedido,
+      ganchosQueFuncionam: diag?.posts?.ganchos ?? [],
+    });
+    const em = new Date().toISOString();
+    await this.salvarRemendo(customerId, chave, remendoDoRoteiro(pid, em, roteiro, roteiro?.pauta));
+    await this.registrarCusto(customerId, pedido ? 'ajuste' : 'roteiro', this.modelos.roteiro, uso);
+    return { pedido: null, radar: await this.radarCompleto(customerId) };
+  }
+}
+
+/** Um roteiro escrito pelo Claude vira remendo da pauta (os campos da pauta, no ajuste, também). */
+export function remendoDoRoteiro(id: string, em: string, roteiro: any, pauta?: any): RemendoPauta {
+  const campos: Record<string, unknown> = {};
+  const r = roteiro && typeof roteiro === 'object' ? roteiro : {};
+  for (const k of ['gancho', 'loop', 'duracao', 'partes', 'legenda', 'cta', 'hashtags', 'edicao', 'kit']) if (r[k] != null && r[k] !== '') campos[k] = r[k];
+  const p = pauta && typeof pauta === 'object' ? pauta : {};
+  for (const k of ['titulo', 'ganchos', 'porque', 'formato', 'estilo', 'dia', 'hora']) if (p[k] != null && p[k] !== '' && !(Array.isArray(p[k]) && !p[k].length)) campos[k] = p[k];
+  // Pauta que ganhou roteiro conta como aprovada (a equipe pediu o roteiro dela).
+  return { id, em, campos: { ...campos, roteiroEm: em, status: 'aprovada' } };
+}
+

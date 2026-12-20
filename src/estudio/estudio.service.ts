@@ -6,7 +6,7 @@ import { AvaliacaoSalva, EstudioBanco, StatusAvaliacao, TipoAvaliado } from './e
 import { ArquivoAberto, criarFonte, FonteDinamica, FonteEstudio, segmentos } from './estudio-fonte';
 import {
   FORMATOS, PASTA_SEMANA, SIGLA, SLUG, STATUS_PRODUTO, TIPOS_POST,
-  arrobaRede, codigoPeca, coletaAutomaticaLigada, diasAntes, diasDesde, hojeBrasil, impressao, itemDaPeca,
+  arrobaRede, chaveRadar, codigoPeca, coletaAutomaticaLigada, diasAntes, diasDesde, hojeBrasil, impressao, itemDaPeca,
   lerJsonSeguro, normalizarPlano, normalizarRadar, ordemFormato, rotuloSemana, semanaDe, texto1,
 } from './estudio-util';
 
@@ -222,7 +222,7 @@ export class EstudioService {
   /** O radar mais novo do cliente (o do servidor ou o do Estúdio), sem normalizar. */
   async radarMaisNovo(customerId: string, c: ClienteEstudio): Promise<any | null> {
     const [drive, banco] = await Promise.all([this.json(`${c.pasta}/postagens/radar.json`), this.doBanco(customerId, 'radar')]);
-    if (banco && (!drive || texto1(banco.dados?.atualizado) >= texto1(drive?.atualizado))) return banco.dados;
+    if (banco && (!drive || chaveRadar(banco.dados) >= chaveRadar(drive))) return banco.dados;
     return drive;
   }
 
@@ -863,7 +863,8 @@ export class EstudioService {
         this.doBanco(customerId, 'nicho'),
       ]);
       const radarDrive = lerJsonSeguro(texto);
-      const radarDoServidor = !!radarB && (!radarDrive || texto1(radarB.dados?.atualizado) >= texto1(radarDrive?.atualizado));
+      // v2 tem atualizadoEm (data e hora); v1 só a data. Na mesma data, o que tem hora conta como mais novo.
+      const radarDoServidor = !!radarB && (!radarDrive || chaveRadar(radarB.dados) >= chaveRadar(radarDrive));
       const radar = normalizarRadar(radarDoServidor ? radarB!.dados : radarDrive);
       const maisNovo = (drive: any, banco: { dados: any } | null) =>
         banco && (!drive || quando(banco.dados?.coletado) >= quando(drive.coletado)) ? banco.dados : drive;
