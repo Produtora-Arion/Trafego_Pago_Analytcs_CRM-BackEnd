@@ -1,12 +1,12 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Anthropic from '@anthropic-ai/sdk';
-import { EstudioBanco } from './estudio-banco';
+import { EstudioBanco, StatusAvaliacao } from './estudio-banco';
 import { EstudioTrabalhosService } from './estudio-trabalhos.service';
-import { ClienteEstudio, EstudioService } from './estudio.service';
+import { AvaliacaoPublica, ClienteEstudio, EstudioService } from './estudio.service';
 import {
-  CAMPOS_EDITAVEIS, Pauta, RemendoPauta, aplicarRemendos, chaveRadar, coletaAutomaticaLigada, hojeBrasil, inicioJanelaColeta,
-  lerJsonSeguro, texto1,
+  CAMPOS_EDITAVEIS, Pauta, RemendoPauta, SLUG, aplicarRemendos, chaveRadar, coletaAutomaticaLigada, etapaDaVersao, hojeBrasil,
+  inicioJanelaColeta, lerJsonSeguro, proximaParaRoteiro, texto1, versaoPauta,
 } from './estudio-util';
 import { Diagnostico } from './radar-diagnostico';
 import { ClienteRadar, Modelos, ProdutoRadar, UsoIa, escreverPlano, escreverRoteiro, modelosDoAmbiente } from './radar-ia';
@@ -21,6 +21,11 @@ export interface ContextoCliente {
   formatos: string[];
   frequencia: string;
   quemGrava: string;
+}
+
+/** A resposta do cliente a uma pauta: a mesma das peças, mais o que ele viu (só a ideia ou já o roteiro). */
+export interface RespostaPauta extends AvaliacaoPublica {
+  etapa: 'pauta' | 'roteiro';
 }
 
 interface CustoIa {
@@ -39,8 +44,8 @@ const MAX_REMENDOS = 300;
 const corte = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : v);
 
 /**
- * Radar de conteúdo v2 (Fase 1): quem escreve o plano da quinzena e os roteiros, as edições da equipe
- * no site e o custo de IA por cliente.
+ * Radar de conteúdo v2: quem escreve o plano da quinzena e os roteiros, as edições da equipe no site,
+ * a resposta do cliente a cada pauta e o custo de IA por cliente.
  *
  * Motor ("radar-motor", vale para todos os clientes):
  * - computador (padrão): o servidor coleta e calcula o diagnóstico de graça e põe o pedido na fila do
@@ -51,6 +56,10 @@ const corte = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) 
  * Edições do site e roteiros escritos pela API ficam no banco ("radar-edicoes") como remendos sobre o
  * radar da vez; os roteiros do computador ficam no Drive (postagens/radar-roteiros/<id>.json). Um radar
  * novo começa sem remendos.
+ *
+ * Cliente: a equipe revisa e envia o plano ("radar-envio", por versão do radar). Só então o cliente vê as
+ * pautas (menos as descartadas) e responde a cada uma (estudio_avaliacoes, tipo "pauta"). Aprovada pelo
+ * cliente, a pauta fica aprovada e, com o motor no computador, o roteiro entra sozinho na fila (um por vez).
  */
 @Injectable()
 export class EstudioRadarService {
@@ -71,6 +80,11 @@ export class EstudioRadarService {
     this.ia = chave ? new Anthropic({ apiKey: chave }) : null;
     this.modelos = modelosDoAmbiente(get);
     this.coletaAutomatica = coletaAutomaticaLigada(get);
+    // Terminou um roteiro no computador: pede o próximo que o cliente aprovou (um por vez).
+    this.trabalhos.aoTerminar?.((t, status) => {
+      if (t.acao !== 'roteiro' || status !== 'ok') return;
+      void this.roteiroAutomatico(t.customerId).catch((e) => this.logger.warn(`Roteiro automático (${t.customerId}): ${(e as Error).message}`));
+    });
   }
 
   // ── motor ──────────────────────────────────────────────────────────────────
@@ -249,16 +263,45 @@ export class EstudioRadarService {
     await this.banco.salvarColeta(customerId, 'radar-edicoes', { base, remendos: [...atuais, r].slice(-MAX_REMENDOS) });
   }
 
-  /** O que a tela do radar recebe: o radar (com as edições e os roteiros), o diagnóstico, o motor, os pedidos e o custo. */
-  async radarCompleto(customerId: string) {
+  /** As respostas do cliente às pautas deste radar (a de uma versão anterior da pauta vem marcada). */
+  private async respostas(customerId: string, chave: string, pautas: Pauta[]): Promise<Record<string, RespostaPauta>> {
+    const salvas = await this.banco.avaliacoes(customerId, 'pauta').catch(() => new Map());
+    const r: Record<string, RespostaPauta> = {};
+    for (const p of pautas) {
+      const a = salvas.get(`${chave}|${p.id}`);
+      if (!a) continue;
+      r[p.id] = {
+        status: a.status,
+        comentario: a.comentario,
+        autor: a.autor,
+        atualizadoEm: a.atualizadoEm,
+        desatualizada: a.versao !== versaoPauta(p),
+        etapa: etapaDaVersao(a.versao),
+      };
+    }
+    return r;
+  }
+
+  /** Quando a equipe enviou este radar ao cliente (null = o cliente ainda não vê). */
+  private async envio(customerId: string, chave: string): Promise<{ em: string } | null> {
+    const d = (await this.banco.coleta<{ chave: string; em: string }>(customerId, 'radar-envio').catch(() => null))?.dados;
+    return d && d.chave === chave ? { em: d.em } : null;
+  }
+
+  /**
+   * O que a tela do radar recebe: o radar (com as edições e os roteiros), o diagnóstico, o motor, os pedidos,
+   * o custo, o envio e as respostas do cliente. Com `cliente`, só o que o cliente pode ver (paraCliente).
+   */
+  async radarCompleto(customerId: string, opcoes: { cliente?: boolean } = {}) {
     const base: any = await this.estudio.radar(customerId);
     if (!base?.vinculado) return base;
     const c = await this.estudio.clienteDo(customerId);
-    const [diagB, diagDrive, motor, todos] = await Promise.all([
+    const [diagB, diagDrive, motor, todos, produtos] = await Promise.all([
       this.banco.coleta<Diagnostico>(customerId, 'diagnostico').catch(() => null),
       c ? this.estudio.lerJson<Diagnostico>(`${c.pasta}/postagens/dados/diagnostico.json`).catch(() => null) : Promise.resolve(null),
       this.situacaoMotor(),
       this.trabalhos.lista(customerId),
+      c ? this.estudio.produtosDoCliente(c).catch(() => []) : Promise.resolve([]),
     ]);
     let radar = base.radar;
     const chave = radar ? chaveRadar(radar) : '';
@@ -269,7 +312,10 @@ export class EstudioRadarService {
     const diagnostico =
       diagB?.dados && (!diagDrive || texto1(diagB.dados.calculadoEm) >= texto1(diagDrive.calculadoEm)) ? diagB.dados : diagDrive;
     const pedidos = todos.filter((t: any) => ['radar', 'roteiro'].includes(t.acao)).slice(0, 6);
-    return {
+    const [respostas, envio] = radar && chave
+      ? await Promise.all([this.respostas(customerId, chave, radar.roteiros), this.envio(customerId, chave)])
+      : [{} as Record<string, RespostaPauta>, null];
+    const completo = {
       ...base,
       radar,
       chave,
@@ -278,7 +324,11 @@ export class EstudioRadarService {
       pedidos,
       custos: await this.custos(customerId, pedidos),
       automatico: this.coletaAutomatica && (motor.usa !== null),
+      envio,
+      respostas,
+      produtos: (produtos as any[]).map((p) => ({ slug: texto1(p.slug), nome: texto1(p.nome) || texto1(p.slug) })),
     };
+    return opcoes.cliente ? paraCliente(completo) : completo;
   }
 
   // ── edições da equipe ──────────────────────────────────────────────────────
@@ -308,7 +358,9 @@ export class EstudioRadarService {
     }
     if (!Object.keys(limpos).length) throw new BadRequestException('Nada para mudar.');
     const em = new Date().toISOString();
-    await this.salvarRemendo(customerId, chave, { id: pid, em, campos: { ...limpos, editadoEm: em } });
+    // Mudar só o status (aprovar, descartar, produzida) não muda o conteúdo: a resposta do cliente continua valendo.
+    const soStatus = Object.keys(limpos).every((k) => k === 'status');
+    await this.salvarRemendo(customerId, chave, { id: pid, em, campos: soStatus ? limpos : { ...limpos, editadoEm: em } });
     return this.radarCompleto(customerId);
   }
 
@@ -348,6 +400,132 @@ export class EstudioRadarService {
     await this.registrarCusto(customerId, pedido ? 'ajuste' : 'roteiro', this.modelos.roteiro, uso);
     return { pedido: null, radar: await this.radarCompleto(customerId) };
   }
+
+  // ── o cliente ──────────────────────────────────────────────────────────────
+
+  /** Envia o plano da vez ao cliente (ou recolhe). As respostas ficam guardadas por versão do radar. */
+  async enviarAoCliente(customerId: string, chaveEsperada: string, enviar: boolean) {
+    const completo: any = await this.radarCompleto(customerId);
+    if (!completo?.vinculado) throw new NotFoundException(completo?.motivo ?? 'Este cliente não está ligado ao Estúdio.');
+    if (!completo.radar || !completo.chave) throw new NotFoundException('Este cliente ainda não tem plano da quinzena.');
+    if (chaveEsperada && chaveEsperada !== completo.chave) throw new BadRequestException('O plano foi refeito enquanto você olhava. Recarregue a tela.');
+    if (enviar) await this.banco.salvarColeta(customerId, 'radar-envio', { chave: completo.chave, em: new Date().toISOString() });
+    else await this.banco.apagarColeta(customerId, 'radar-envio');
+    return this.radarCompleto(customerId);
+  }
+
+  /**
+   * O cliente aprova, pede ajuste ou recusa uma pauta do plano enviado (a equipe pode registrar o que ele
+   * respondeu por fora). Aprovada: a pauta fica aprovada e, com o motor no computador, o roteiro entra
+   * sozinho na fila (sem custo de API). Ajuste e recusa ficam para a equipe decidir.
+   */
+  async responder(
+    customerId: string,
+    id: string,
+    d: { status: StatusAvaliacao; comentario?: string },
+    quem: { admin: boolean; email: string | null },
+  ): Promise<RespostaPauta> {
+    const pid = String(id ?? '').toUpperCase();
+    const { completo, pauta, chave } = await this.pautaAtual(customerId, pid);
+    if (!quem.admin && !completo.envio) throw new ForbiddenException('Este plano ainda não foi enviado para você.');
+    if (!quem.admin && pauta.status === 'descartada') throw new NotFoundException('Pauta não encontrada.');
+    const comentario = texto1(d.comentario).slice(0, 2000);
+    if (d.status === 'ajuste' && !comentario) throw new BadRequestException('Escreva o que precisa mudar.');
+    const versao = versaoPauta(pauta);
+    const salva = await this.banco.salvarAvaliacao({
+      customerId,
+      tipo: 'pauta',
+      semana: chave,
+      item: pid,
+      status: d.status,
+      comentario,
+      autor: quem.admin ? 'equipe' : 'cliente',
+      autorEmail: quem.email,
+      versao,
+    });
+    if (d.status === 'aprovado') {
+      if (pauta.status !== 'aprovada' && pauta.status !== 'produzida') {
+        await this.salvarRemendo(customerId, chave, { id: pid, em: new Date().toISOString(), campos: { status: 'aprovada' } });
+      }
+      await this.roteiroAutomatico(customerId).catch((e) => this.logger.warn(`Roteiro automático (${customerId}): ${(e as Error).message}`));
+    }
+    return {
+      status: salva.status,
+      comentario: salva.comentario,
+      autor: salva.autor,
+      atualizadoEm: salva.atualizadoEm,
+      desatualizada: false,
+      etapa: etapaDaVersao(versao),
+    };
+  }
+
+  /**
+   * Escreve sozinho o roteiro da próxima pauta que o cliente aprovou, pela ordem do calendário. Só com o
+   * motor no computador (sem custo de API) e um por vez: quando ele termina, o próximo entra na fila.
+   */
+  async roteiroAutomatico(customerId: string) {
+    const m = await this.situacaoMotor();
+    if (m.usa !== 'computador') return null;
+    if (await this.banco.ocupado(customerId)) return null;
+    const completo: any = await this.radarCompleto(customerId);
+    if (!completo?.radar || !completo.chave) return null;
+    const pedidos = (await this.banco.trabalhosDo(customerId, 80))
+      .filter((t) => t.acao === 'roteiro' && t.params?.base === completo.chave)
+      .map((t) => ({ id: String(t.params?.id ?? ''), criadoEm: t.criadoEm }));
+    const id = proximaParaRoteiro(completo.radar.roteiros, completo.respostas, pedidos);
+    if (!id) return null;
+    return this.roteiro(customerId, id, '').catch(() => null);
+  }
+
+  /** Para a Visão geral: as respostas do cliente ao plano enviado (null = plano não enviado). */
+  async contagemRespostas(customerId: string) {
+    const completo: any = await this.radarCompleto(customerId);
+    if (!completo?.radar || !completo.envio) return null;
+    const r = { aguardando: 0, aprovados: 0, ajustes: 0, recusados: 0, ultimaResposta: null as string | null, enviadoEm: completo.envio.em as string };
+    for (const p of completo.radar.roteiros as Pauta[]) {
+      if (p.status === 'descartada') continue;
+      const a: RespostaPauta | undefined = completo.respostas[p.id];
+      if (!a || a.desatualizada) {
+        r.aguardando++;
+        continue;
+      }
+      if (a.status === 'aprovado') r.aprovados++;
+      else if (a.status === 'ajuste') r.ajustes++;
+      else r.recusados++;
+      if (a.autor === 'cliente' && (!r.ultimaResposta || a.atualizadoEm > r.ultimaResposta)) r.ultimaResposta = a.atualizadoEm;
+    }
+    return r;
+  }
+
+  /**
+   * Para o computador do estúdio (Criativos/scripts/radar-site.mjs): o plano como está no site, com o status
+   * de cada pauta, as edições da equipe e a resposta do cliente. Vira postagens/radar-site.json.
+   */
+  async radarParaComputador(slug: string) {
+    const s = texto1(slug);
+    if (!SLUG.test(s)) throw new BadRequestException('Cliente inválido.');
+    const { pastas } = await this.estudio.pastas();
+    const pasta = pastas.find((p) => p.slug === s);
+    if (!pasta?.ligadaA) throw new NotFoundException('Esta pasta do Estúdio não está ligada a nenhum cliente do site.');
+    const completo: any = await this.radarCompleto(String(pasta.ligadaA));
+    if (!completo?.radar || !completo.chave) return { slug: s, geradoEm: new Date().toISOString(), chave: null, pautas: [] };
+    return {
+      slug: s,
+      geradoEm: new Date().toISOString(),
+      chave: completo.chave,
+      quinzena: completo.radar.quinzena ?? null,
+      enviadoAoClienteEm: completo.envio?.em ?? null,
+      pautas: (completo.radar.roteiros as Pauta[]).map((p) => {
+        const r: RespostaPauta | undefined = completo.respostas[p.id];
+        return {
+          ...p,
+          respostaDoCliente: r
+            ? { status: r.status, comentario: r.comentario, em: r.atualizadoEm, quem: r.autor, desatualizada: r.desatualizada, etapa: r.etapa }
+            : null,
+        };
+      }),
+    };
+  }
 }
 
 /** Um roteiro escrito pelo Claude vira remendo da pauta (os campos da pauta, no ajuste, também). */
@@ -361,3 +539,23 @@ export function remendoDoRoteiro(id: string, em: string, roteiro: any, pauta?: a
   return { id, em, campos: { ...campos, roteiroEm: em, status: 'aprovada' } };
 }
 
+/**
+ * O que o cliente recebe: só o plano que a equipe enviou, sem as pautas descartadas e sem o que é da
+ * equipe (custo de IA, motor, pedidos do computador).
+ */
+export function paraCliente(completo: any) {
+  const c = { ...completo, paraCliente: true };
+  delete c.motor;
+  delete c.pedidos;
+  delete c.custos;
+  delete c.automatico;
+  if (!c.radar) return c;
+  if (!c.envio) return { ...c, radar: null, respostas: {}, aguardandoEquipe: true };
+  const roteiros = (c.radar.roteiros as Pauta[]).filter((p) => p.status !== 'descartada');
+  const visiveis = new Set(roteiros.map((p) => p.id));
+  return {
+    ...c,
+    radar: { ...c.radar, roteiros },
+    respostas: Object.fromEntries(Object.entries(c.respostas ?? {}).filter(([id]) => visiveis.has(id))),
+  };
+}

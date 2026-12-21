@@ -152,6 +152,13 @@ export class EstudioTrabalhosService {
     return t ? { id: t.id, customerId: t.customerId, slug: t.slug, acao: t.acao, params: t.params } : null;
   }
 
+  private readonly ouvintes: ((t: TrabalhoSalvo, status: 'ok' | 'erro' | 'parado') => void)[] = [];
+
+  /** Avisa quando um trabalho termina (o radar usa para pedir o próximo roteiro que o cliente aprovou). */
+  aoTerminar(fn: (t: TrabalhoSalvo, status: 'ok' | 'erro' | 'parado') => void) {
+    this.ouvintes.push(fn);
+  }
+
   /** Andamento contado pelo computador. Responde se o admin pediu para parar. */
   async andamento(id: string, d: { status?: string; etapas?: unknown; resumo?: string; erro?: string; saida?: string; custoUsd?: number; nome?: string; claude?: boolean }) {
     await this.avisoDoComputador(d.nome ?? this.visto?.nome ?? '', d.claude ?? this.visto?.claude ?? false);
@@ -170,6 +177,15 @@ export class EstudioTrabalhosService {
       saida: curto(d.saida, 60_000),
       custoUsd: Number.isFinite(Number(d.custoUsd)) && d.custoUsd != null ? Number(d.custoUsd) : undefined,
     });
+    if (status) {
+      for (const fn of this.ouvintes) {
+        try {
+          fn(atual, status);
+        } catch (e) {
+          this.logger.warn(`Aviso de fim de trabalho falhou: ${(e as Error).message}`);
+        }
+      }
+    }
     return { parar: atual.pedidoParar };
   }
 }

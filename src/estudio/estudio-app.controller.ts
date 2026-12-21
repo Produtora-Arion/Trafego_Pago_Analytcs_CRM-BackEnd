@@ -4,6 +4,7 @@ import { Throttle } from '@nestjs/throttler';
 import { AdminOnlyGuard, SupabaseAuthGuard } from '../auth/supabase-auth.guard';
 import { EstudioAppService } from './estudio-app.service';
 import { EstudioDriveService } from './estudio-drive.service';
+import { EstudioRadarService } from './estudio-radar.service';
 import { EstudioTrabalhosService } from './estudio-trabalhos.service';
 import { EstudioService } from './estudio.service';
 
@@ -353,7 +354,17 @@ export class EstudioDriveController {
 // O computador pergunta a cada poucos segundos.
 @Throttle({ default: { limit: 240, ttl: 60000 } })
 export class EstudioTrabalhadorController {
-  constructor(private readonly trabalhos: EstudioTrabalhosService) {}
+  constructor(
+    private readonly trabalhos: EstudioTrabalhosService,
+    private readonly radarSvc: EstudioRadarService,
+  ) {}
+
+  /** O plano como está no site (status, edições e resposta do cliente): Criativos/scripts/radar-site.mjs. */
+  @Post('radar')
+  radar(@Body() d: any, @Req() req: any) {
+    this.exigirToken(req);
+    return this.radarSvc.radarParaComputador(String(d?.slug ?? ''));
+  }
 
   private exigirToken(req: any) {
     if (!this.trabalhos.tokenValido(req.headers?.authorization)) throw new UnauthorizedException('Token do computador do estúdio inválido.');

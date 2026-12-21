@@ -114,7 +114,8 @@ const linhaTrabalho = (r: any): TrabalhoSalvo => ({
   atualizadoEm: iso(r.atualizado_em) as string,
 });
 
-export type TipoAvaliado = 'criativo' | 'postagem';
+/** pauta: uma pauta do radar (semana = a versão do radar, item = "R1"). */
+export type TipoAvaliado = 'criativo' | 'postagem' | 'pauta';
 export type StatusAvaliacao = 'aprovado' | 'ajuste' | 'recusado';
 
 export interface AvaliacaoSalva {
