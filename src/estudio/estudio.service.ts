@@ -685,6 +685,7 @@ export class EstudioService {
     if (ctx.ok === false) throw new NotFoundException(ctx.motivo);
     const comentario = texto1(d.comentario).slice(0, 2000);
     if (d.status === 'ajuste' && !comentario) throw new BadRequestException('Escreva o que precisa mudar.');
+    if (d.tipo === 'pauta') throw new BadRequestException('A resposta a uma pauta do radar vai pelo radar.');
     const naoLiberada = 'Esta peça ainda não foi liberada para avaliação.';
     let versao: string;
     if (d.tipo === 'criativo') {

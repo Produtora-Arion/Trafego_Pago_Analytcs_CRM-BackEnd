@@ -1,16 +1,16 @@
-import { IsIn, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
 
-/** Avaliação de uma peça (criativo) ou de uma postagem pelo cliente. */
+/** Avaliação de uma peça (criativo), de uma postagem ou de uma pauta do radar. */
 export class AvaliarDto {
-  @IsIn(['criativo', 'postagem'])
-  tipo: 'criativo' | 'postagem';
+  @IsIn(['criativo', 'postagem', 'pauta'])
+  tipo: 'criativo' | 'postagem' | 'pauta';
 
-  /** Criativos: "<produto ou _>:<início>"; postagens: "<início>" (AAAA-MM-DD). */
+  /** Criativos: "<produto ou _>:<início>"; postagens: "<início>" (AAAA-MM-DD); pautas: a chave do radar (o servidor confere). */
   @IsString()
   @MaxLength(80)
   semana: string;
 
-  /** Criativos: "png/c1-dor" (a peça, todos os formatos); postagens: "P1". */
+  /** Criativos: "png/c1-dor" (a peça, todos os formatos); postagens: "P1"; pautas: "R1". */
   @IsString()
   @MaxLength(200)
   item: string;
@@ -49,6 +49,18 @@ export class RoteiroPautaDto {
   @IsString()
   @MaxLength(1500)
   instrucao?: string;
+}
+
+/** Envia o plano da quinzena ao cliente (ou recolhe, com enviar = false). */
+export class EnvioRadarDto {
+  @IsBoolean()
+  enviar: boolean;
+
+  /** A versão do radar que a tela mostrava (se o radar foi refeito, o envio é recusado). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  chave?: string;
 }
 
 /** Quem escreve o radar: o computador do estúdio (assinatura) ou a API. */

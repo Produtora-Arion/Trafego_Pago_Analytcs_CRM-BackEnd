@@ -327,6 +327,40 @@ export function aplicarRemendos<T extends { roteiros: Pauta[] }>(radar: T, remen
   return { ...radar, roteiros };
 }
 
+/**
+ * Impressão digital de uma pauta para a resposta do cliente: muda quando o texto ou o roteiro mudam
+ * (mudar só o status não conta). "roteiro:" = o cliente já viu o roteiro; "pauta:" = só a ideia.
+ */
+export function versaoPauta(p: { roteiroEm?: string; editadoEm?: string }): string {
+  const r = texto1(p.roteiroEm);
+  const ultima = [r, texto1(p.editadoEm)].sort().pop() ?? '';
+  return `${r ? 'roteiro' : 'pauta'}:${ultima}`;
+}
+
+export const etapaDaVersao = (v: string): 'pauta' | 'roteiro' => (String(v ?? '').startsWith('roteiro:') ? 'roteiro' : 'pauta');
+
+/**
+ * A próxima pauta que o cliente aprovou e ainda não tem roteiro, pela ordem do calendário (ou null).
+ * Um pedido automático por resposta: se já pediram o roteiro depois do "aprovado", não pede de novo
+ * (o roteiro pode estar subindo pelo Drive, ou o pedido deu erro e fica para a equipe).
+ */
+export function proximaParaRoteiro(
+  pautas: { id: string; dia?: string; status?: string; roteiroEm?: string; partes?: unknown[]; roteiro?: unknown }[],
+  respostas: Record<string, { status: string; atualizadoEm: string; desatualizada: boolean } | undefined>,
+  pedidos: { id: string; criadoEm: string }[],
+): string | null {
+  const livres = pautas.filter((p) => {
+    const r = respostas[p.id];
+    if (!r || r.status !== 'aprovado' || r.desatualizada) return false;
+    if (texto1(p.roteiroEm) || (Array.isArray(p.partes) && p.partes.length) || texto1(p.roteiro)) return false;
+    if (p.status === 'descartada' || p.status === 'produzida') return false;
+    return !pedidos.some((x) => x.id === p.id && x.criadoEm >= r.atualizadoEm);
+  });
+  const dia = (p: { dia?: string }) => texto1(p.dia) || '9999-99-99';
+  livres.sort((a, b) => dia(a).localeCompare(dia(b)) || a.id.localeCompare(b.id, undefined, { numeric: true }));
+  return livres[0]?.id ?? null;
+}
+
 /** radar.json (Radar de conteúdo do Estúdio). v2: plano da quinzena com pautas por dia; v1: roteiros soltos. */
 export function normalizarRadar(r: any) {
   if (!r || typeof r !== 'object') return null;
