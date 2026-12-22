@@ -205,7 +205,7 @@ export function montarDiagnostico(e: EntradaDiagnostico) {
     })
     .slice(0, 100);
 
-  // 5) Perfis do nicho: quem cresce e o que funciona neles.
+  // 5) Perfis de referência do nicho: os grandes que servem de modelo e o que funciona neles.
   const perfisOk = (Array.isArray(e.concorrentes?.perfis) ? e.concorrentes.perfis : []).filter((p: any) => p && !p.erro);
   const nicho = perfisOk
     .map((p: any) => {
@@ -230,9 +230,10 @@ export function montarDiagnostico(e: EntradaDiagnostico) {
         })),
       };
     })
+    // Os modelos primeiro: os maiores, com engajamento de verdade (antes: quem mais crescia em %, o que punha perfil pequeno no topo).
     .sort(
       (a: any, b: any) =>
-        (b.crescimentoPct ?? -999) - (a.crescimentoPct ?? -999) || (b.porSemana ?? 0) * (b.engajamento ?? 0) - (a.porSemana ?? 0) * (a.engajamento ?? 0),
+        (b.seguidores ?? 0) * Math.max(b.engajamento ?? 0, 0.1) - (a.seguidores ?? 0) * Math.max(a.engajamento ?? 0, 0.1),
     )
     .slice(0, 8);
 

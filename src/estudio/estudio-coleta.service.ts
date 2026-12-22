@@ -36,6 +36,10 @@ const HORA = 60 * MIN;
 const ESPERA_ERRO = 20 * HORA;
 /** De quantos em quantos dias o servidor procura perfis novos do nicho. */
 const DIAS_BUSCA_NICHO = 28;
+/** Perfil de referência do nicho é modelo: de 10 mil seguidores para cima (ou 3 vezes o cliente, até 100 mil). */
+const MIN_REFERENCIA = 10000;
+/** 2 = perfis grandes, que servem de modelo (desde 21/12/2026; antes, os que mais cresciam, mesmo pequenos). Mudou: busca de novo. */
+const CRITERIO_NICHO = 2;
 
 /**
  * Coleta quinzenal do servidor: a cada 14 dias, na segunda de manhã (Brasília), para cada cliente com a
@@ -237,33 +241,45 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
       const historico: HistoricoNicho = (await this.banco.coleta<HistoricoNicho>(customerId, 'concorrentes-historico'))?.dados ?? {};
       const proprio = limparArroba(r.dados.conta.usuario);
       const daLista = (l: unknown) => (Array.isArray(l) ? l : []).map(limparArroba).filter((u) => u && u !== proprio);
+      // Perfil de referência é modelo: grande (10 mil seguidores, ou 3 vezes o cliente até 100 mil). Os pequenos saem da lista.
+      const minimo = Math.max(MIN_REFERENCIA, Math.min(3 * (Number(r.dados.conta.seguidores) || 0), 100000));
+      const grande = (p: any) => (Number(p?.seguidores) || 0) >= minimo;
+      const peso = (p: any) => (Number(p?.seguidores) || 0) * Math.max(Number(p?.engajamento) || 0, 0.1);
+      const pequenos = new Set(daLista(nichoBanco.pequenos));
       let lista = [
         ...new Set([
           ...daLista(social.concorrentes),
           ...daLista(nichoBanco.perfis),
           ...daLista((radarAnterior?.concorrentes ?? []).map((x: any) => x?.arroba)),
         ]),
-      ];
+      ].filter((u) => !pequenos.has(u));
       const buscouEm = Date.parse(nichoBanco.buscadoEm ?? '') || 0;
       const validos = (nichoBanco.validos ?? lista.length) as number;
-      if (this.ia && (validos < 5 || Date.now() - buscouEm > DIAS_BUSCA_NICHO * 24 * HORA)) {
+      const desde = Date.now() - buscouEm;
+      // Procura perfis novos: critério novo, poucos grandes na lista (no máximo a cada 3 dias) ou 28 dias sem procurar.
+      const buscar = nichoBanco.criterio !== CRITERIO_NICHO || (validos < 5 && desde > 3 * 24 * HORA) || desde > DIAS_BUSCA_NICHO * 24 * HORA;
+      if (this.ia && buscar) {
         try {
-          const sugestao = await sugerirPerfisDoNicho(this.ia, this.radar.modelos.plano, ctx, [...lista, ...daLista(nichoBanco.recusados)]);
+          const sugestao = await sugerirPerfisDoNicho(this.ia, this.radar.modelos.plano, ctx, [...lista, ...daLista(nichoBanco.recusados), ...pequenos]);
           somar(sugestao.uso);
           await this.radar.registrarCusto(customerId, 'nicho', this.radar.modelos.plano, sugestao.uso);
           const candidatos = daLista(sugestao.perfis).filter((u) => !lista.includes(u));
           if (candidatos.length) {
             const teste = await lerConcorrentes(token, r.igId, candidatos, historico, hoje);
-            const bons = teste.concorrentes.perfis
-              .filter((p: any) => !p.erro)
-              .sort((a: any, b: any) => (b.porSemana ?? 0) * (b.engajamento ?? 0) - (a.porSemana ?? 0) * (a.engajamento ?? 0))
+            const lidos = teste.concorrentes.perfis.filter((p: any) => !p.erro);
+            // Os maiores com engajamento de verdade primeiro (antes: postar muito e engajar, mesmo pequeno).
+            const bons = lidos
+              .filter(grande)
+              .sort((a: any, b: any) => peso(b) - peso(a))
               .slice(0, 8)
               .map((p: any) => limparArroba(p.arroba));
+            for (const p of lidos) if (!grande(p)) pequenos.add(limparArroba(p.arroba));
             const recusados = teste.concorrentes.perfis.filter((p: any) => p.erro).map((p: any) => limparArroba(p.arroba));
-            lista = [...new Set([...lista, ...bons])].slice(0, 12);
+            lista = [...new Set([...bons, ...lista])].slice(0, 12);
             nichoBanco.recusados = [...new Set([...daLista(nichoBanco.recusados), ...recusados])].slice(-60);
           }
           nichoBanco.buscadoEm = new Date().toISOString();
+          nichoBanco.criterio = CRITERIO_NICHO;
         } catch (e) {
           reg.passos.buscaNicho = { ok: false, texto: `A busca de perfis novos do nicho falhou: ${(e as Error).message}` };
         }
@@ -271,19 +287,33 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
       let concorrentes: any = null;
       if (lista.length) {
         const nicho = await lerConcorrentes(token, r.igId, lista, historico, hoje);
-        concorrentes = nicho.concorrentes;
+        // Só os grandes servem de modelo; com menos de 3 grandes, ficam os 3 maiores que houver.
+        const lidos = nicho.concorrentes.perfis
+          .filter((p: any) => !p.erro)
+          .sort((a: any, b: any) => (Number(b.seguidores) || 0) - (Number(a.seguidores) || 0));
+        const grandes = lidos.filter(grande);
+        const manter = new Set((grandes.length >= 3 ? grandes : lidos.slice(0, 3)).map((p: any) => limparArroba(p.arroba)));
+        for (const p of lidos) if (!manter.has(limparArroba(p.arroba))) pequenos.add(limparArroba(p.arroba));
+        concorrentes = { ...nicho.concorrentes, perfis: nicho.concorrentes.perfis.filter((p: any) => p.erro || manter.has(limparArroba(p.arroba))) };
         await this.banco.salvarColeta(customerId, 'concorrentes', concorrentes);
         await this.banco.salvarColeta(customerId, 'concorrentes-historico', nicho.historico);
         const ok = concorrentes.perfis.filter((p: any) => !p.erro);
         await this.banco.salvarColeta(customerId, 'nicho', {
           ...nichoBanco,
           perfis: ok.map((p: any) => p.arroba),
-          validos: ok.length,
+          validos: grandes.length,
+          pequenos: [...pequenos].slice(-80),
+          minimo,
           atualizadoEm: new Date().toISOString(),
         });
-        reg.passos.nicho = { ok: true, texto: `${ok.length} de ${lista.length} perfis do nicho lidos.` };
+        const tirados = lidos.length - ok.length;
+        reg.passos.nicho = {
+          ok: true,
+          texto: `${ok.length} perfis de referência lidos (de ${minimo.toLocaleString('pt-BR')} seguidores para cima)${tirados > 0 ? `; ${tirados} pequenos saíram da lista` : ''}.`,
+        };
       } else {
-        reg.passos.nicho = { ok: false, texto: 'Nenhum perfil do nicho na lista ainda.' };
+        await this.banco.salvarColeta(customerId, 'nicho', { ...nichoBanco, validos: 0, pequenos: [...pequenos].slice(-80), minimo });
+        reg.passos.nicho = { ok: false, texto: 'Nenhum perfil de referência do nicho na lista ainda.' };
       }
 
       // 3) O que o público procura no Google (volume e tendência)
