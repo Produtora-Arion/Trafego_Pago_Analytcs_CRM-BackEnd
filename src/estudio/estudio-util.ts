@@ -403,6 +403,11 @@ export function normalizarRadar(r: any) {
       .map((x) => ({ titulo: texto1(x.titulo), resumo: texto1(x.resumo), fonte: link(x.fonte), pauta: texto1(x.pauta) }))
       .filter((x) => x.titulo)
       .slice(0, 8),
+    // O que a pesquisa na web achou e onde (Google, notícias, Facebook…), com o link.
+    pesquisa: objs(r.pesquisa)
+      .map((x) => ({ onde: texto1(x.onde), achado: texto1(x.achado), link: link(x.link) }))
+      .filter((x) => x.achado)
+      .slice(0, 24),
     sementes: textos(r.sementes, 12),
     resumo: texto1(r.resumo),
     concorrentes: objs(r.concorrentes)
