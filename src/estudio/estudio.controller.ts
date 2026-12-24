@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { AdminOnlyGuard, AuthUser, SupabaseAuthGuard } from '../auth/supabase-auth.guard';
 import { EstudioColetaService } from './estudio-coleta.service';
 import { EstudioRadarService } from './estudio-radar.service';
-import { AvaliarDto, EditarPautaDto, EnvioRadarDto, MotorRadarDto, RoteiroPautaDto, VinculoDto } from './estudio.dto';
+import { AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, MotorRadarDto, RoteiroPautaDto, VinculoDto } from './estudio.dto';
 import { EstudioService } from './estudio.service';
 
 function isAdmin(req: any): boolean {
@@ -19,10 +19,13 @@ function tenant(req: any, pedido: string): string {
 /**
  * Estúdio de Criativos dentro do site, por cliente. Admin vê tudo (inclusive o que ainda não foi aprovado).
  *
- * O cliente logado acessa só o Radar de conteúdo: o plano que a equipe enviou a ele (GET radar) e a
- * resposta a cada pauta (POST avaliacoes com tipo "pauta"). O resto continua só da equipe: no painel, o
- * cliente vê campanhas, CRM, relatórios e o radar. Para liberar outra tela ao cliente, tire o AdminOnlyGuard
- * da rota e acrescente a tela em src/components/painel/acesso.ts (frontend).
+ * O cliente logado acessa só:
+ * - o Radar de conteúdo: o plano que a equipe enviou a ele (GET radar) e a resposta a cada pauta
+ *   (POST avaliacoes com tipo "pauta");
+ * - os criativos (anúncios) das semanas que a equipe enviou a ele (GET criativos) e a resposta a cada peça
+ *   (POST avaliacoes com tipo "criativo").
+ * O resto continua só da equipe. Para liberar outra tela ao cliente, tire o AdminOnlyGuard da rota e
+ * acrescente a tela em src/components/painel/acesso.ts (frontend).
  */
 @Controller('estudio')
 @UseGuards(SupabaseAuthGuard)
@@ -41,10 +44,18 @@ export class EstudioController {
     return r && (r as any).vinculado ? { ...r, respostasRadar: radar } : r;
   }
 
+  /** Os criativos: o admin vê todas as semanas; o cliente, só as que foram enviadas a ele. */
   @Get(':customerId/criativos')
-  @UseGuards(AdminOnlyGuard)
   criativos(@Param('customerId') customerId: string, @Req() req: any) {
     return this.estudio.criativos(tenant(req, customerId), !isAdmin(req));
+  }
+
+  /** Envia uma semana de criativos ao cliente (ou recolhe, com enviar = false). */
+  @Post(':customerId/criativos/envio')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  enviarCriativos(@Param('customerId') customerId: string, @Body() dto: EnvioCriativosDto) {
+    return this.estudio.enviarCriativos(customerId, dto.semana, dto.enviar);
   }
 
   @Get(':customerId/postagens')
@@ -90,9 +101,9 @@ export class EstudioController {
   }
 
   /**
-   * O cliente aprova, pede ajuste ou recusa uma pauta do radar (ou, só a equipe por enquanto, uma peça ou
-   * postagem), com um comentário. O admin pode registrar a resposta que o cliente deu por fora (fica
-   * marcada como da equipe).
+   * O cliente aprova, pede ajuste ou recusa uma pauta do radar ou uma peça de anúncio (de semana enviada a
+   * ele), com um comentário. Postagens: só a equipe por enquanto. O admin pode registrar a resposta que o
+   * cliente deu por fora (fica marcada como da equipe).
    */
   @Post(':customerId/avaliacoes')
   @Throttle({ default: { limit: 60, ttl: 60000 } })
@@ -101,7 +112,7 @@ export class EstudioController {
     const quem = { admin: isAdmin(req), email: u?.email ?? null };
     const id = tenant(req, customerId);
     if (dto.tipo === 'pauta') return this.radarSvc.responder(id, dto.item, dto, quem);
-    if (!quem.admin) throw new ForbiddenException('Esta parte do Estúdio ainda não está liberada para o cliente.');
+    if (!quem.admin && dto.tipo !== 'criativo') throw new ForbiddenException('Esta parte do Estúdio ainda não está liberada para o cliente.');
     return this.estudio.avaliar(id, dto, quem);
   }
 

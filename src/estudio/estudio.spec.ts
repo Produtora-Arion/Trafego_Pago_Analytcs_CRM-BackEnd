@@ -127,6 +127,12 @@ class BancoFalso {
     const dados = this.coletas.get(`${customerId}|${tipo}`);
     return dados ? { dados, atualizadoEm: new Date().toISOString() } : null;
   }
+  async salvarColeta(customerId: string, tipo: string, dados: unknown) {
+    this.coletas.set(`${customerId}|${tipo}`, JSON.parse(JSON.stringify(dados)));
+  }
+  async apagarColeta(customerId: string, tipo: string) {
+    this.coletas.delete(`${customerId}|${tipo}`);
+  }
   async midia(customerId: string, midiaId: string) {
     const dados = this.midias.get(`${customerId}|${midiaId}`);
     return dados ? { dados, tipo: 'image/jpeg' } : null;
@@ -216,6 +222,39 @@ describe('Estúdio: avaliação do cliente (pasta local de teste)', () => {
     const resumo: any = await estudio.resumo('111');
     // c1-dor (nova versão) e P1 (sem resposta) esperam o cliente.
     expect(resumo.avaliacoes).toMatchObject({ aguardando: 2, aprovados: 0, ajustes: 0, recusados: 0 });
+  });
+
+  it('semana enviada: o cliente vê todas as peças e responde; recolhida, volta a ver só as aprovadas', async () => {
+    const semana = '_:2026-12-07';
+    // Outra semana, ainda não enviada e sem peça aprovada: o cliente não vê.
+    escrever('Cliente Teste/criativos/2026-12-14 a 2026-12-20/png/c1-novo__4x5.png', 'd');
+    const itens = (r: any) => [...new Set(r.semanas[0].pecas.map((p: any) => p.item))];
+    await expect(estudio.avaliar('111', { tipo: 'criativo', semana, item: 'png/c2-prova', status: 'aprovado' }, cliente))
+      .rejects.toBeInstanceOf(ForbiddenException);
+
+    const env: any = await estudio.enviarCriativos('111', semana, true);
+    expect(env.semanas.find((s: any) => s.chave === semana).enviadaEm).toBeTruthy();
+    let r: any = await estudio.criativos('111', true);
+    expect(r.semanas.map((s: any) => s.chave)).toEqual([semana]);
+    expect(itens(r)).toEqual(['png/c1-dor', 'png/c2-prova']);
+    expect(r.semanas[0].pecas.every((p: any) => p.liberada)).toBe(true);
+
+    const a = await estudio.avaliar('111', { tipo: 'criativo', semana, item: 'png/c2-prova', status: 'ajuste', comentario: 'Telefone maior' }, cliente);
+    expect(a).toMatchObject({ status: 'ajuste', autor: 'cliente', desatualizada: false });
+
+    const pc: any = await estudio.criativosParaComputador('cliente-teste');
+    expect(pc.semanas.map((s: any) => s.inicio)).toEqual(['2026-12-07']);
+    expect(pc.semanas[0].enviadaEm).toBeTruthy();
+    const c2 = pc.semanas[0].pecas.find((p: any) => p.item === 'png/c2-prova');
+    expect(c2).toMatchObject({ conceito: 'C2', liberada: true, resposta: { status: 'ajuste', comentario: 'Telefone maior', quem: 'cliente', desatualizada: false } });
+    expect(c2.anuncios).toEqual([expect.stringMatching(/-C2-4x5$/)]);
+    expect(JSON.stringify(pc)).not.toContain('cliente@teste.local');
+
+    await estudio.enviarCriativos('111', semana, false);
+    r = await estudio.criativos('111', true);
+    expect(itens(r)).toEqual(['png/c1-dor']);
+    await expect(estudio.enviarCriativos('111', '_:2026-01-05', true)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(estudio.criativosParaComputador('nao-existe')).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('postagens: avalia a liberada e marca nova versão quando o texto muda', async () => {

@@ -60,6 +60,14 @@ const SEMANAS_RESUMO = 4;
 
 const quando = (iso: unknown) => Date.parse(texto1(iso)) || 0;
 
+/** Semanas de criativos enviadas ao cliente, guardadas no banco: { "<produto ou _>:<início>": { em } }. */
+type EnviosCriativos = Record<string, { em: string }>;
+const TIPO_ENVIO_CRIATIVOS = 'criativos-envio';
+
+/** Chave da semana de criativos (a mesma das avaliações): "<produto ou _>:<início>". */
+const chaveSemanaCriativos = (info: { produto: string; nome: string }) =>
+  `${info.produto || '_'}:${(info.nome.match(PASTA_SEMANA) as RegExpMatchArray)[1]}`;
+
 /**
  * Leitura do Estúdio de Criativos para o site (www.produtoraarion.com.br): ficha do
  * cliente, semanas de criativos e de postagens, números do Instagram e o Radar de
@@ -391,14 +399,15 @@ export class EstudioService {
    * esperam a avaliação dele (ou têm versão nova) e quantas ele aprovou, pediu ajuste ou recusou.
    */
   private async resumoAvaliacoes(customerId: string, c: ClienteEstudio) {
-    const [semC, semP, avC, avP] = await Promise.all([
+    const [semC, semP, avC, avP, envios] = await Promise.all([
       this.listarSemanasCriativos(c),
       this.listarSemanasPostagens(c),
       this.banco.avaliacoes(customerId, 'criativo'),
       this.banco.avaliacoes(customerId, 'postagem'),
+      this.enviosCriativos(customerId),
     ]);
     const [crs, pos] = await Promise.all([
-      Promise.all(semC.slice(0, SEMANAS_RESUMO).map((s) => this.semanaCriativos(customerId, s, true, avC))),
+      Promise.all(semC.slice(0, SEMANAS_RESUMO).map((s) => this.semanaCriativos(customerId, s, true, avC, envios))),
       Promise.all(semP.slice(0, SEMANAS_RESUMO).map((s) => this.semanaPostagens(customerId, s, true, avP))),
     ]);
     const r = { aguardando: 0, aprovados: 0, ajustes: 0, recusados: 0, ultimaResposta: null as string | null };
@@ -430,6 +439,12 @@ export class EstudioService {
 
   // ── criativos (anúncios) ────────────────────────────────────────────────────
 
+  /** As semanas de criativos que a equipe enviou ao cliente (sem banco: nenhuma). */
+  private async enviosCriativos(customerId: string): Promise<EnviosCriativos> {
+    const d = (await this.banco.coleta<EnviosCriativos>(customerId, TIPO_ENVIO_CRIATIVOS).catch(() => null))?.dados;
+    return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+  }
+
   private async listarSemanasCriativos(c: ClienteEstudio) {
     const base = `${c.pasta}/criativos`;
     const topo = (await this.fonte.listar(base)).filter((e) => e.pasta);
@@ -450,10 +465,13 @@ export class EstudioService {
     info: { produto: string; nome: string; rel: string },
     soAprovados: boolean,
     avaliacoes: Map<string, AvaliacaoSalva>,
+    envios: EnviosCriativos = {},
   ) {
     const [, inicio, fim] = info.nome.match(PASTA_SEMANA) as RegExpMatchArray;
     const s = semanaDe(inicio);
-    const chave = `${info.produto || '_'}:${inicio}`;
+    const chave = chaveSemanaCriativos(info);
+    // Semana enviada ao cliente: ele vê todas as peças dela (as de agora e as que vierem depois).
+    const enviadaEm = texto1(envios[chave]?.em) || null;
     const [itens, status, pedido, aprovadosBruto] = await Promise.all([
       this.fonte.listar(info.rel),
       this.json(`${info.rel}/status.json`),
@@ -503,10 +521,12 @@ export class EstudioService {
           altura: FORMATOS[formato]?.h ?? null,
           anuncio: n ? codigoPeca(s.codigo, conceito, sub === 'png-variacoes' ? variacao : '', formato, sigla) : null,
           aprovado: aprovados.has(id),
+          // O cliente vê e responde: a semana foi enviada a ele ou a peça foi aprovada no Estúdio.
+          liberada: !!enviadaEm || aprovados.has(id),
           url: this.urlArquivo(customerId, `${info.rel}/${sub}/${f.nome}`, f.modificado),
         };
       })
-      .filter((p) => !soAprovados || p.aprovado)
+      .filter((p) => !soAprovados || p.liberada)
       .sort((a, b) => a.grupo.localeCompare(b.grupo) || a.base.localeCompare(b.base, 'pt', { numeric: true }) || a.item.localeCompare(b.item) || ordemFormato(a.formato) - ordemFormato(b.formato));
     const avaliacoesSemana: Record<string, AvaliacaoPublica> = {};
     for (const item of new Set(pecas.map((p) => p.item))) {
@@ -530,6 +550,7 @@ export class EstudioService {
       etapa,
       totalPecas: total,
       aprovados: nAprovados,
+      enviadaEm,
       pecas,
       avaliacoes: avaliacoesSemana,
       _versoes: versoes,
@@ -540,13 +561,14 @@ export class EstudioService {
     const ctx = await this.contexto(customerId);
     if (ctx.ok === false) return this.semVinculo(ctx);
     try {
-      const [produtos, semanas, avaliacoes] = await Promise.all([
+      const [produtos, semanas, avaliacoes, envios] = await Promise.all([
         this.produtos(ctx.c),
         this.listarSemanasCriativos(ctx.c),
         this.banco.avaliacoes(customerId, 'criativo').catch(() => new Map<string, AvaliacaoSalva>()),
+        this.enviosCriativos(customerId),
       ]);
       const lidas = await Promise.all(
-        semanas.slice(0, SEMANAS_CRIATIVOS).map((s) => this.semanaCriativos(customerId, s, soAprovados, avaliacoes)),
+        semanas.slice(0, SEMANAS_CRIATIVOS).map((s) => this.semanaCriativos(customerId, s, soAprovados, avaliacoes, envios)),
       );
       return {
         fonte: this.fonte.tipo,
@@ -554,8 +576,9 @@ export class EstudioService {
         slug: ctx.c.slug,
         soAprovados,
         produtos: produtos.map(({ slug, nome, sigla, status, statusRotulo }) => ({ slug, nome, sigla, status, statusRotulo })),
-        semanas: lidas.map(({ _versoes, ...s }) => s),
-        maisSemanas: Math.max(0, semanas.length - SEMANAS_CRIATIVOS),
+        // O cliente não vê as semanas que ainda não foram enviadas a ele (nem as em produção).
+        semanas: lidas.filter((s) => !soAprovados || s.pecas.length).map(({ _versoes, ...s }) => s),
+        maisSemanas: soAprovados ? 0 : Math.max(0, semanas.length - SEMANAS_CRIATIVOS),
       };
     } catch (e) {
       this.logger.warn(`Criativos do Estúdio falharam: ${(e as Error).message}`);
@@ -673,8 +696,9 @@ export class EstudioService {
 
   /**
    * O cliente marca uma peça (todos os formatos dela) ou uma postagem como aprovada, com ajuste
-   * ou recusada, com um comentário. Só vale para o que a equipe já liberou. A equipe também pode
-   * registrar a resposta que o cliente deu por fora (ex.: no WhatsApp).
+   * ou recusada, com um comentário. Só vale para o que a equipe já liberou (peça: semana enviada
+   * ou peça aprovada no Estúdio). A equipe também pode registrar a resposta que o cliente deu por
+   * fora (ex.: no WhatsApp).
    */
   async avaliar(
     customerId: string,
@@ -689,13 +713,13 @@ export class EstudioService {
     const naoLiberada = 'Esta peça ainda não foi liberada para avaliação.';
     let versao: string;
     if (d.tipo === 'criativo') {
-      const semanas = await this.listarSemanasCriativos(ctx.c);
-      const info = semanas.find((s) => `${s.produto || '_'}:${(s.nome.match(PASTA_SEMANA) as RegExpMatchArray)[1]}` === d.semana);
+      const [semanas, envios] = await Promise.all([this.listarSemanasCriativos(ctx.c), this.enviosCriativos(customerId)]);
+      const info = semanas.find((s) => chaveSemanaCriativos(s) === d.semana);
       if (!info) throw new NotFoundException('Semana não encontrada.');
-      const sem = await this.semanaCriativos(customerId, info, false, new Map());
+      const sem = await this.semanaCriativos(customerId, info, false, new Map(), envios);
       const pecas = sem.pecas.filter((p) => p.item === d.item);
       if (!pecas.length) throw new NotFoundException('Peça não encontrada.');
-      if (!quem.admin && !pecas.some((p) => p.aprovado)) throw new ForbiddenException(naoLiberada);
+      if (!quem.admin && !pecas.some((p) => p.liberada)) throw new ForbiddenException(naoLiberada);
       versao = sem._versoes[d.item] ?? '';
     } else {
       const semanas = await this.listarSemanasPostagens(ctx.c);
@@ -719,6 +743,73 @@ export class EstudioService {
       versao,
     });
     return this.publica(salva, versao) as AvaliacaoPublica;
+  }
+
+  /**
+   * A equipe envia uma semana de criativos ao cliente (ou recolhe, com enviar = false). Enviada, o cliente
+   * vê todas as peças dela (versão A e B, todos os formatos) e responde a cada uma. Recolher não apaga as
+   * respostas: elas voltam se a semana for enviada de novo.
+   */
+  async enviarCriativos(customerId: string, semana: string, enviar: boolean) {
+    const ctx = await this.contexto(customerId);
+    if (ctx.ok === false) throw new NotFoundException(ctx.motivo);
+    const chave = texto1(semana);
+    const info = (await this.listarSemanasCriativos(ctx.c)).find((s) => chaveSemanaCriativos(s) === chave);
+    if (!info) throw new NotFoundException('Semana não encontrada.');
+    if (enviar) {
+      const sem = await this.semanaCriativos(customerId, info, false, new Map());
+      if (!sem.pecas.length) throw new BadRequestException('Esta semana ainda não tem peças prontas para enviar.');
+    }
+    const envios = await this.enviosCriativos(customerId);
+    if (enviar) envios[chave] = { em: new Date().toISOString() };
+    else delete envios[chave];
+    await this.banco.salvarColeta(customerId, TIPO_ENVIO_CRIATIVOS, envios);
+    return this.criativos(customerId, false);
+  }
+
+  /**
+   * Para o computador do estúdio (Criativos/scripts/respostas-cliente.mjs): as semanas enviadas ao cliente
+   * (ou com alguma resposta) e, de cada peça, o código do anúncio e a resposta dele, com o comentário.
+   * De quem respondeu, só se foi o cliente ou a equipe (nada de nome ou e-mail).
+   */
+  async criativosParaComputador(slug: string) {
+    const s = texto1(slug);
+    if (!SLUG.test(s)) throw new BadRequestException('Cliente inválido.');
+    const { pastas } = await this.pastas();
+    const pasta = pastas.find((p) => p.slug === s);
+    if (!pasta?.ligadaA) throw new NotFoundException('Esta pasta do Estúdio não está ligada a nenhum cliente do site.');
+    const geradoEm = new Date().toISOString();
+    const r: any = await this.criativos(String(pasta.ligadaA), false);
+    if (!r?.vinculado) return { slug: s, geradoEm, semanas: [] };
+    const semanas = (r.semanas as any[])
+      .filter((sem) => sem.enviadaEm || Object.keys(sem.avaliacoes).length)
+      .map((sem) => {
+        const itens = [...new Set((sem.pecas as any[]).map((p) => p.item as string))];
+        return {
+          chave: sem.chave,
+          produto: sem.produto,
+          inicio: sem.inicio,
+          fim: sem.fim,
+          codigo: sem.codigo,
+          enviadaEm: sem.enviadaEm,
+          pecas: itens.map((item) => {
+            const ps = (sem.pecas as any[]).filter((p) => p.item === item);
+            const a: AvaliacaoPublica | undefined = sem.avaliacoes[item];
+            return {
+              item,
+              conceito: ps[0].conceito,
+              variacao: ps[0].variacao,
+              base: ps[0].base,
+              anuncios: ps.map((p) => p.anuncio).filter(Boolean),
+              liberada: ps.some((p) => p.liberada),
+              resposta: a
+                ? { status: a.status, comentario: a.comentario, em: a.atualizadoEm, quem: a.autor, desatualizada: a.desatualizada }
+                : null,
+            };
+          }),
+        };
+      });
+    return { slug: s, geradoEm, semanas };
   }
 
   // ── ligar o cliente do painel a uma pasta do Estúdio ──────────────────────
