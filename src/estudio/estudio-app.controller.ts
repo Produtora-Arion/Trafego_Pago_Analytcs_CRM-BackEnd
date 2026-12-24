@@ -357,6 +357,7 @@ export class EstudioTrabalhadorController {
   constructor(
     private readonly trabalhos: EstudioTrabalhosService,
     private readonly radarSvc: EstudioRadarService,
+    private readonly estudio: EstudioService,
   ) {}
 
   /** O plano como está no site (status, edições e resposta do cliente): Criativos/scripts/radar-site.mjs. */
@@ -364,6 +365,13 @@ export class EstudioTrabalhadorController {
   radar(@Body() d: any, @Req() req: any) {
     this.exigirToken(req);
     return this.radarSvc.radarParaComputador(String(d?.slug ?? ''));
+  }
+
+  /** As respostas do cliente a cada peça das semanas enviadas: Criativos/scripts/respostas-cliente.mjs. */
+  @Post('criativos')
+  criativos(@Body() d: any, @Req() req: any) {
+    this.exigirToken(req);
+    return this.estudio.criativosParaComputador(String(d?.slug ?? ''));
   }
 
   private exigirToken(req: any) {

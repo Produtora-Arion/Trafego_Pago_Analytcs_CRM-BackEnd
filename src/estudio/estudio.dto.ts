@@ -63,6 +63,17 @@ export class EnvioRadarDto {
   chave?: string;
 }
 
+/** Envia uma semana de criativos ao cliente (ou recolhe, com enviar = false). */
+export class EnvioCriativosDto {
+  /** A chave da semana: "<produto ou _>:<início>" (AAAA-MM-DD). */
+  @IsString()
+  @MaxLength(80)
+  semana: string;
+
+  @IsBoolean()
+  enviar: boolean;
+}
+
 /** Quem escreve o radar: o computador do estúdio (assinatura) ou a API. */
 export class MotorRadarDto {
   @IsIn(['computador', 'api'])
