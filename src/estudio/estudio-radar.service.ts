@@ -10,6 +10,7 @@ import {
 } from './estudio-util';
 import { Diagnostico } from './radar-diagnostico';
 import { ClienteRadar, Modelos, ProdutoRadar, UsoIa, escreverPlano, escreverRoteiro, modelosDoAmbiente } from './radar-ia';
+import { RITMOS, Ritmo, frequenciaDe, frequenciaDoRitmo, ritmoDe } from './radar-ritmo';
 
 export type MotorRadar = 'computador' | 'api';
 
@@ -20,7 +21,19 @@ export interface ContextoCliente {
   perfilEmpresa: string;
   formatos: string[];
   frequencia: string;
+  /** completo (padrão) ou leve (começo leve, para perfil parado ou que está começando). */
+  ritmo: Ritmo;
   quemGrava: string;
+}
+
+/** O ritmo do plano como o site mostra e o Claude Code lê (vai junto do diagnóstico). */
+export interface SituacaoRitmo {
+  ritmo: Ritmo;
+  nome: string;
+  /** Por semana. */
+  frequencia: Record<string, number>;
+  /** true = a equipe combinou os números (social.json › frequencia); false = os do ritmo. */
+  combinada: boolean;
 }
 
 /** A resposta do cliente a uma pauta: a mesma das peças, mais o que ele viu (só a ideia ou já o roteiro). */
@@ -146,11 +159,43 @@ export class EstudioRadarService {
       frequencia: freq
         ? Object.entries(freq)
             .filter(([, n]) => Number(n) > 0)
-            .map(([k, n]) => `${k} ${n}`)
+            .map(([k, n]) => (k === 'stories' ? `stories em ${n} dia(s)` : `${k} ${n}`))
             .join(', ')
         : '',
+      ritmo: ritmoDe(social),
       quemGrava: [texto1(social?.quemGrava), texto1(social?.observacoes)].filter(Boolean).join(' · ').slice(0, 600),
     };
+  }
+
+  // ── ritmo do plano (completo ou começo leve) ──────────────────────────────
+
+  private situacaoRitmo(social: any): SituacaoRitmo {
+    const ritmo = ritmoDe(social);
+    return { ritmo, nome: RITMOS[ritmo].nome, ...frequenciaDe(social) };
+  }
+
+  async ritmoDoCliente(c: ClienteEstudio): Promise<SituacaoRitmo> {
+    const social = await this.estudio.lerJson(`${c.pasta}/postagens/social.json`).catch(() => null);
+    return this.situacaoRitmo(social ?? {});
+  }
+
+  /**
+   * Escolhe o ritmo do plano deste cliente e grava a frequência dele em postagens/social.json (a equipe
+   * ajusta os números depois no Estúdio, em Postagens › Contas e ritmo). Vale a partir do próximo plano.
+   */
+  async definirRitmo(customerId: string, ritmo: Ritmo): Promise<SituacaoRitmo> {
+    const c = await this.estudio.clienteDo(customerId);
+    if (!c) throw new NotFoundException('Este cliente ainda não está ligado a uma pasta do Estúdio de Criativos.');
+    const fonte = this.estudio.arquivos;
+    if (!fonte.podeGravar) {
+      throw new BadRequestException('O site ainda não pode gravar no Google Drive. Em Conexões, clique em "Conectar Google Drive".');
+    }
+    const arq = `${c.pasta}/postagens/social.json`;
+    const atual = (await this.estudio.lerJson(arq).catch(() => null)) ?? {};
+    const r: Ritmo = ritmo === 'leve' ? 'leve' : 'completo';
+    const novo = { ...atual, ritmo: r, frequencia: frequenciaDoRitmo(r, atual.frequencia) };
+    await fonte.gravar(arq, JSON.stringify(novo, null, 2) + '\n');
+    return this.situacaoRitmo(novo);
   }
 
   // ── plano da quinzena ──────────────────────────────────────────────────────
@@ -169,7 +214,8 @@ export class EstudioRadarService {
           customerId,
           slug: c.slug,
           acao: 'radar',
-          params: { pasta: `${c.pasta}/postagens`, quinzena: diagnostico.quinzena, diagnostico },
+          // O ritmo vai junto do diagnóstico (postagens/dados/diagnostico.json, que o Claude Code lê).
+          params: { pasta: `${c.pasta}/postagens`, quinzena: diagnostico.quinzena, diagnostico: { ...diagnostico, ritmo: await this.ritmoDoCliente(c) } },
         });
         return {
           ok: true,
@@ -296,12 +342,13 @@ export class EstudioRadarService {
     const base: any = await this.estudio.radar(customerId);
     if (!base?.vinculado) return base;
     const c = await this.estudio.clienteDo(customerId);
-    const [diagB, diagDrive, motor, todos, produtos] = await Promise.all([
+    const [diagB, diagDrive, motor, todos, produtos, ritmo] = await Promise.all([
       this.banco.coleta<Diagnostico>(customerId, 'diagnostico').catch(() => null),
       c ? this.estudio.lerJson<Diagnostico>(`${c.pasta}/postagens/dados/diagnostico.json`).catch(() => null) : Promise.resolve(null),
       this.situacaoMotor(),
       this.trabalhos.lista(customerId),
       c ? this.estudio.produtosDoCliente(c).catch(() => []) : Promise.resolve([]),
+      c ? this.ritmoDoCliente(c) : Promise.resolve(this.situacaoRitmo({})),
     ]);
     let radar = base.radar;
     const chave = radar ? chaveRadar(radar) : '';
@@ -327,6 +374,7 @@ export class EstudioRadarService {
       envio,
       respostas,
       produtos: (produtos as any[]).map((p) => ({ slug: texto1(p.slug), nome: texto1(p.nome) || texto1(p.slug) })),
+      ritmo,
     };
     return opcoes.cliente ? paraCliente(completo) : completo;
   }
@@ -549,6 +597,7 @@ export function paraCliente(completo: any) {
   delete c.pedidos;
   delete c.custos;
   delete c.automatico;
+  delete c.ritmo;
   if (!c.radar) return c;
   if (!c.envio) return { ...c, radar: null, respostas: {}, aguardandoEquipe: true };
   const roteiros = (c.radar.roteiros as Pauta[]).filter((p) => p.status !== 'descartada');

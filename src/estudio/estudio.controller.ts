@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { AdminOnlyGuard, AuthUser, SupabaseAuthGuard } from '../auth/supabase-auth.guard';
 import { EstudioColetaService } from './estudio-coleta.service';
 import { EstudioRadarService } from './estudio-radar.service';
-import { AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, MotorRadarDto, RoteiroPautaDto, VinculoDto } from './estudio.dto';
+import { AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, MotorRadarDto, RitmoRadarDto, RoteiroPautaDto, VinculoDto } from './estudio.dto';
 import { EstudioService } from './estudio.service';
 
 function isAdmin(req: any): boolean {
@@ -98,6 +98,14 @@ export class EstudioController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   enviarRadar(@Param('customerId') customerId: string, @Body() dto: EnvioRadarDto) {
     return this.radarSvc.enviarAoCliente(customerId, dto.chave ?? '', dto.enviar);
+  }
+
+  /** Ritmo do plano deste cliente: completo (o de sempre) ou começo leve. Vale a partir do próximo plano. */
+  @Post(':customerId/radar/ritmo')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  definirRitmo(@Param('customerId') customerId: string, @Body() dto: RitmoRadarDto) {
+    return this.radarSvc.definirRitmo(customerId, dto.ritmo);
   }
 
   /**
