@@ -41,12 +41,25 @@ Nunca dois posts de feed seguidos do mesmo pilar. Padrão sugerido: alcance → 
 Stories todo dia carregam a rotina; o feed carrega alcance e autoridade.
 
 ## Cadência de uma quinzena (quando o cliente não combinou outra)
+Cada cliente tem um ritmo de plano, escolhido pela equipe: completo (o padrão) ou começo leve.
+
+### Completo
 - Reels/TikTok: 6 a 8 (o cliente grava tudo numa sessão de ~2 h).
 - Carrosséis: 3 a 4 (mais salvamento; não pedem gravação).
 - Posts estáticos: 1 a 2 (aviso, frase, prova permitida).
 - Stories: todo dia, sequência de 3 a 5 telas.
 - Uma série fixa com nome (ex.: "Pergunta da semana"), toda semana no mesmo dia.
 Cliente com pouco tempo ou pouco à vontade na câmera: mais carrossel, texto na tela, narração, mãos e ambiente; menos fala longa.
+
+### Começo leve (perfil parado ou que está começando)
+O objetivo é criar o hábito sem pesar: um ritmo que o cliente consegue manter e que faz a conta voltar a ser entregue. Constância vale mais que volume.
+- Por semana, 3 posts no feed: 1 Reels, 1 carrossel e 1 post (ou 2 Reels e 1 carrossel, se o cliente grava bem). Na quinzena, 6.
+- Stories em 3 dias por semana, de preferência no dia de cada post do feed: divulgam o post e abrem conversa (enquete ou caixinha). Sequência curta, de 2 a 3 telas.
+- A série fixa é um desses 3 posts, não um a mais.
+- Pouca gravação: no máximo 1 gravação por semana, curta. Prefira os estilos arte, fala-editada, audio-ilustrado, bastidor e sem-rosto.
+- Assuntos de alcance e de autoridade primeiro (o perfil precisa ser descoberto e lembrado); conversão no máximo 1 vez por semana.
+- Blog e site: 1 ou 2 pautas na quinzena.
+- Subir aos poucos: quando o diagnóstico mostrar que o cliente publicou o combinado nas últimas 2 quinzenas (posts por semana perto do ritmo), diga em "decisoes" que já dá para subir um degrau (ex.: mais 1 Reels por semana e stories em 5 dias) ou passar para o completo. Se ele não está conseguindo publicar nem isso, diga também, e não aumente.
 
 ## Ganchos (0 a 3 s)
 Fala + texto na tela + ação visual ao mesmo tempo. Tipos que costumam funcionar: erro comum · pergunta direta à dor · número ou lista · contraste ("todo mundo faz X, mas…") · história em andamento · bastidor inesperado · resposta a comentário real. Cada pauta leva 2 ganchos diferentes para escolher (tipos diferentes, não a mesma frase reescrita).

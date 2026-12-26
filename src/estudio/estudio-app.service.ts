@@ -5,6 +5,7 @@ import { FORMATOS_ESTUDIO, LEGADO_ESTUDIO, MODELOS_ESTUDIO } from './estudio-cat
 import { EsperaArquivo, EstudioTrabalhosService } from './estudio-trabalhos.service';
 import { DATA, PASTA_SEMANA, SIGLA, SLUG, codigoPeca, hojeBrasil, rotuloSemana, semanaDe as semanaBase } from './estudio-util';
 import { ClienteEstudio, EstudioService } from './estudio.service';
+import { RITMOS, frequenciaDoRitmo, ritmoDe } from './radar-ritmo';
 
 /**
  * O Estúdio de Criativos inteiro dentro do site, por cliente: o mesmo que o painel local
@@ -86,7 +87,6 @@ const APELIDOS: Record<TipoSecao, Record<string, string>> = {
 const STATUS_PRODUTO: Record<string, string> = { ativo: 'No ar', preparando: 'Em preparação', pausado: 'Pausado', arquivado: 'Arquivado' };
 const CAMPOS_PRODUTO = ['nome', 'resumo', 'status', 'links', 'whatsapp', 'campanha', 'campanhas', 'responsavel', 'registro', 'plataformas', 'verba', 'observacoes'];
 const TIPOS_POST: Record<string, string> = { reels: 'Reels', carrossel: 'Carrossel', post: 'Post', stories: 'Stories', tiktok: 'TikTok' };
-const FREQ_PADRAO = { reels: 2, carrossel: 2, post: 1, stories: 5, tiktok: 0 };
 const OBJETIVOS_POST: Record<string, string> = {
   clientes: 'Trazer clientes: conversas no Direct e no WhatsApp e cliques no link da bio',
   alcance: 'Alcançar gente nova do público certo (crescer com seguidores que podem virar clientes)',
@@ -1105,8 +1105,9 @@ export class EstudioAppService {
     for (const p of dados?.posts ?? []) if (p.miniatura) p.miniaturaUrl = this.url(ctx, junta(dir, 'dados', p.miniatura));
     const es = lerSecoes(estrategia, 'social');
     return { estrategia: estrategia ?? '', estrategiaSecoes: es, pronto: pronto(es.secoes),
-      social: { tiktok: '', quemGrava: '', horarios: '', observacoes: '', ...social, frequencia: { ...FREQ_PADRAO, ...(social.frequencia ?? {}) } },
-      dados, prints, semanas, radar: await this.radarDe(dir, social), tipos: TIPOS_POST, objetivos: OBJETIVOS_POST };
+      social: { tiktok: '', quemGrava: '', horarios: '', observacoes: '', ...social, ritmo: ritmoDe(social),
+        frequencia: { ...frequenciaDoRitmo(ritmoDe(social)), ...(social.frequencia ?? {}) } },
+      dados, prints, semanas, radar: await this.radarDe(dir, social), tipos: TIPOS_POST, objetivos: OBJETIVOS_POST, ritmos: RITMOS };
   }
 
   async salvarRadar(ctx: Ctx, d: any) {
@@ -1131,7 +1132,8 @@ export class EstudioAppService {
     const atual = await this.lerJson<any>(arq, {});
     const frequencia: Record<string, number> = {};
     for (const k of Object.keys(TIPOS_POST)) frequencia[k] = Math.min(Math.max(parseInt(d.frequencia?.[k], 10) || 0, 0), 21);
-    await this.gravarJson(arq, { ...atual, tiktok: arrobaRede(d.tiktok), frequencia, quemGrava: texto1(d.quemGrava), horarios: texto1(d.horarios), observacoes: texto1(d.observacoes) });
+    const ritmo = d.ritmo === 'leve' || d.ritmo === 'completo' ? d.ritmo : ritmoDe(atual);
+    await this.gravarJson(arq, { ...atual, tiktok: arrobaRede(d.tiktok), ritmo, frequencia, quemGrava: texto1(d.quemGrava), horarios: texto1(d.horarios), observacoes: texto1(d.observacoes) });
     if ('instagram' in d) await this.atualizarCliente(ctx, { instagram: arrobaRede(d.instagram) });
     return { ok: true };
   }

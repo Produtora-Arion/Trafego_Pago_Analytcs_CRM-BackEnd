@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Diagnostico } from './radar-diagnostico';
 import { CONFORMIDADE, ESTILOS, PILARES, PLAYBOOK } from './radar-playbook';
+import { Ritmo, textoRitmo } from './radar-ritmo';
 
 /**
  * Radar de conteúdo escrito pelo Claude no servidor (pela API, com a chave ANTHROPIC_API_KEY).
@@ -134,8 +135,8 @@ Você é o estrategista de conteúdo orgânico da Produtora Arion (agência que 
 Como decidir:
 - Cada pauta tem um dia (dentro da quinzena), um formato, um pilar e um tema; o "porque" cita o número que a justifica (do diagnóstico ou da pesquisa). Sem número, diga de onde veio a ideia.
 - Mix de pilares do método, ajustado pelo diagnóstico; nunca dois posts de feed seguidos do mesmo pilar (stories não contam).
-- Quantidade: siga a frequência combinada com o cliente para 2 semanas; sem ela, a cadência do método.
-- Stories: uma pauta por dia com 3 a 5 telas já prontas em "partes" (rótulo, tela, cena, figurinha). Feed (reels, carrossel, post, tiktok): só a pauta, sem "partes" nem legenda (o roteiro vem depois, quando aprovarem).
+- Quantidade: siga a frequência combinada com o cliente para 2 semanas; sem ela, a cadência do ritmo do plano (completo ou começo leve) no método.
+- Stories: uma pauta por dia de stories (a frequência diz em quantos dias da semana; sem ela, o ritmo: completo = todo dia, começo leve = 3 dias, de preferência os dias de post do feed), com 3 a 5 telas já prontas em "partes" (rótulo, tela, cena, figurinha). Feed (reels, carrossel, post, tiktok): só a pauta, sem "partes" nem legenda (o roteiro vem depois, quando aprovarem).
 - Cada pauta de feed traz 2 ganchos de tipos diferentes para escolher.
 - "estilo": sugira o jeito de produzir (inclusive fala-editada e audio-ilustrado, em que o cliente grava simples ou manda só o áudio e a equipe edita). Varie na quinzena.
 - Use o que já funcionou: os ganchos e formatos dos melhores posts, as buscas com volume e as que estão subindo, as perguntas que se repetem e o padrão dos posts de mais alcance dos perfis de referência do nicho (o padrão, nunca a frase). Evite o que os piores posts têm em comum.
@@ -297,6 +298,8 @@ export interface EntradaPlano {
   cliente: ClienteRadar;
   formatos: string[];
   frequencia: string;
+  /** completo (padrão) ou leve (começo leve). */
+  ritmo?: Ritmo;
   quemGrava: string;
   produtos: ProdutoRadar[];
   perfilEmpresa: string;
@@ -398,7 +401,8 @@ export async function escreverPlano(client: Anthropic, modelos: Modelos, e: Entr
     blocoCliente(e.cliente, e.produtos, e.perfilEmpresa, 1200),
     '',
     `Formatos que o cliente usa: ${e.formatos.join(', ')}`,
-    `Frequência combinada (por semana): ${e.frequencia || 'não combinada (use a cadência do método)'}`,
+    textoRitmo(e.ritmo ?? 'completo'),
+    `Frequência combinada (por semana): ${e.frequencia || 'não combinada (use a cadência do ritmo no método)'}`,
     e.quemGrava ? `Quem grava e como: ${e.quemGrava}` : '',
     '',
     '## Diagnóstico da quinzena (calculado com os números reais)',

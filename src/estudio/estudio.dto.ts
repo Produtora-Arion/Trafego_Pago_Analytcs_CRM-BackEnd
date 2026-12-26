@@ -79,3 +79,9 @@ export class MotorRadarDto {
   @IsIn(['computador', 'api'])
   motor: 'computador' | 'api';
 }
+
+/** Ritmo do plano de conteúdo do cliente: completo (o de sempre) ou começo leve. */
+export class RitmoRadarDto {
+  @IsIn(['completo', 'leve'])
+  ritmo: 'completo' | 'leve';
+}
