@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Diagnostico } from './radar-diagnostico';
 import { CONFORMIDADE, ESTILOS, PILARES, PLAYBOOK } from './radar-playbook';
+import { OrigemPlano, PlanoSocial, textoPlano } from './radar-plano';
 import { Ritmo, textoRitmo } from './radar-ritmo';
 
 /**
@@ -99,7 +100,12 @@ export const FORMATO_PLANO = `{
   "resumo": "markdown curto: a leitura da quinzena em 3 a 5 pontos, cada um com o número que o sustenta",
   "decisoes": ["o que muda nesta quinzena e por quê, com o número (ex.: mais carrossel: salvamentos 2× a média da conta)"],
   "emAlta": [{ "tema": "assunto curto", "porque": "por que está em alta para este público", "sinal": "busca | nicho | comentarios | novidade | campanha", "numero": "22.200 buscas/mês · +40% em 3 meses" }],
-  "serie": { "nome": "nome do quadro fixo", "ideia": "o que é", "dia": "quarta" },
+  "serie": { "nome": "nome do quadro fixo principal", "ideia": "o que é", "dia": "quarta" },
+  "plano": {
+    "ideia": "a ideia do perfil em 2 ou 3 frases simples: para quem fala, sobre o quê, com que jeito",
+    "series": [{ "id": "s1", "nome": "nome do quadro", "dia": "segunda", "formato": "reels", "ideia": "o que é, em 1 frase" }],
+    "mix": { "conteudo": 60, "pessoal": 25, "convite": 15 }
+  },
   "roteiros": [{
     "id": "R1", "dia": "AAAA-MM-DD", "hora": "19:00", "formato": "reels | carrossel | post | stories | tiktok", "rede": ["instagram"],
     "pilar": "${LISTA_PILARES}", "estilo": "${LISTA_ESTILOS}", "produto": "<slug> ou empresa",
@@ -108,7 +114,8 @@ export const FORMATO_PLANO = `{
     "porque": "por que agora, com o número (ex.: 'organizar guarda-roupa' 22.200 buscas/mês; a dúvida apareceu 7× nos comentários)",
     "fonte": "busca | pergunta dos comentários | padrão do @perfil | post que mais trouxe seguidor | novidade | campanha",
     "partes": [{ "rotulo": "Tela 1", "tela": "texto da tela", "cena": "o que aparece", "figurinha": "enquete: Sim / Ainda não" }],
-    "legenda": "", "cta": "", "serie": false
+    "visual": { "arte": "a ideia da arte (ex.: calendário de dezembro com o dia 2 de janeiro marcado)", "fotos": ["foto que dá para usar ou tirar"], "fundos": ["fundo ou cenário"] },
+    "legenda": "", "cta": "", "serie": false, "serieId": "s1 (só nas pautas de uma série)"
   }],
   "blog": [{ "titulo": "título do post", "tese": "a ideia central em 1 frase", "palavraChave": "termo principal", "buscas": 1900, "porque": "…", "produto": "<slug> ou empresa" }],
   "novidades": [{ "titulo": "o que mudou", "resumo": "em 1 ou 2 frases", "fonte": "https://…", "pauta": "como vira conteúdo" }],
@@ -126,6 +133,7 @@ export const FORMATO_ROTEIRO = `{
   "legenda": "legenda completa, com quebras de linha", "cta": "um só", "hashtags": "#a #b #c",
   "edicao": "o que a equipe faz na edição (fundo, legenda animada, ilustração que se constrói, cortes); vazio se não houver",
   "kit": { "local": "…", "enquadramento": "…", "roupa": "…", "tomadas": ["b-roll: …"], "teleprompter": "o texto corrido para ler" },
+  "visual": { "arte": "a ideia da arte ou da capa", "fotos": ["fotos que dá para usar ou tirar"], "fundos": ["fundos ou cenários"] },
   "pauta": { "titulo": "só no ajuste, se mudou", "ganchos": ["…", "…"], "porque": "…", "formato": "…", "estilo": "…", "dia": "AAAA-MM-DD", "hora": "…" }
 }`;
 
@@ -140,7 +148,9 @@ Como decidir:
 - Cada pauta de feed traz 2 ganchos de tipos diferentes para escolher.
 - "estilo": sugira o jeito de produzir (inclusive fala-editada e audio-ilustrado, em que o cliente grava simples ou manda só o áudio e a equipe edita). Varie na quinzena.
 - Use o que já funcionou: os ganchos e formatos dos melhores posts, as buscas com volume e as que estão subindo, as perguntas que se repetem e o padrão dos posts de mais alcance dos perfis de referência do nicho (o padrão, nunca a frase). Evite o que os piores posts têm em comum.
-- Uma série fixa (quadro com nome) toda semana no mesmo dia: marque "serie": true nas pautas dela.
+- Plano de social media ("plano"): a ideia do perfil, as séries fixas (quadros com nome, cada uma num dia da semana) e o mix (conteúdo = alcance + autoridade; vida real e bastidores = conexão; convite para conversar = conversão; somam 100). Se a equipe já definiu o plano (vem no fim), siga-o: os mesmos nomes de série, os mesmos ids, o dia e o mix, e devolva-o igual em "plano" (sugestão de mudança vai em "decisoes"). Sem plano definido, proponha um.
+- Séries: pelo menos uma toda semana no mesmo dia; nas pautas de uma série, "serie": true, "serieId" com o id dela e o nome exato no começo do título ("Nome da série: tema").
+- "visual" em toda pauta: a ideia da arte (ou da capa do vídeo) ligada ao tema e à data (ex.: calendário do mês quando o assunto é prazo), 1 a 3 fotos que dá para usar ou tirar (do escritório, da pessoa, de objetos; nunca de cliente) e 1 a 3 fundos ou cenários. Concreto e fácil de fazer.
 - Não repita as pautas anteriores (lista no fim).
 - "emAlta": 3 a 5 temas em alta para este público agora, cada um com o sinal e o número.
 - "blog": 2 a 4 pautas para o blog ou site, das buscas com volume e das novidades (advocacia: lei, súmula ou regra que mudou vira tese explicada).
@@ -158,9 +168,36 @@ Você é o roteirista e copywriter de conteúdo orgânico da Produtora Arion. Re
 - Stories: uma parte por tela, com a figurinha (enquete, caixinha, link).
 - Estilo fala-editada ou audio-ilustrado: diga em "edicao" o que a equipe monta (fundo, legenda animada que acompanha a fala, ilustração que se constrói), e o cliente só grava ou manda o áudio.
 - Legenda completa (gancho na primeira linha, valor, CTA), um CTA só e 3 a 8 hashtags do tema.
+- "visual": a ideia da arte ou da capa, 1 a 3 fotos e 1 a 3 fundos ou cenários que dá para usar, concretos e ligados ao tema e à data (ex.: calendário do mês quando o assunto é prazo); nunca foto de cliente.
+- Pauta de uma série ("serieId"): mantenha o nome da série como está no título.
 - Ajuste pedido: aplique a instrução e devolva o roteiro inteiro de novo; em "pauta", só os campos da pauta que mudaram (vazio se nenhum).
 Escreva em português do Brasil, simples e direto. Responda só com um JSON neste formato (válido, sem texto antes nem depois, sem bloco de código):
 ${FORMATO_ROTEIRO}`;
+
+export const FORMATO_REPLANO = `{
+  "resumo": "1 ou 2 frases: o que mudou nos próximos posts",
+  "pautas": [{
+    "id": "R5 (o mesmo da lista)", "formato": "reels | carrossel | post | stories | tiktok", "rede": ["instagram"],
+    "pilar": "${LISTA_PILARES}", "estilo": "${LISTA_ESTILOS}", "produto": "<slug> ou empresa",
+    "titulo": "tema curto", "ganchos": ["gancho A", "gancho B (outro tipo de gancho)"],
+    "objetivo": "compartilhar | salvar | seguir | comentar | conversa", "precisaGravar": true, "duracao": "30 s",
+    "porque": "por que agora, com o número", "fonte": "de onde veio a ideia",
+    "serie": false, "serieId": "s1 (só nas pautas de uma série)",
+    "visual": { "arte": "a ideia da arte", "fotos": ["…"], "fundos": ["…"] },
+    "partes": [{ "rotulo": "Tela 1", "tela": "só nos stories", "cena": "…", "figurinha": "…" }]
+  }]
+}`;
+
+const TAREFA_REPLANO = `# Tarefa: refazer os próximos posts com o plano novo
+Você é o estrategista de conteúdo orgânico da Produtora Arion. A equipe mudou o plano de social media do cliente (a ideia do perfil, as séries ou o mix) no meio da quinzena. Refaça só os próximos posts que ainda estão livres para seguir o plano novo, daqui em diante.
+- Devolva todas as pautas da lista "livres", com o mesmo id: o dia e a hora ficam (o calendário continua o mesmo); o resto pode mudar.
+- Séries: no dia da semana de cada série, uma pauta dela, com "serie": true, "serieId" e o nome exato no começo do título ("Nome da série: tema").
+- Mix do plano na quinzena inteira, contando as pautas travadas; nunca dois posts de feed seguidos do mesmo pilar (stories não contam).
+- As travadas (aprovadas, respondidas pelo cliente ou que já passaram) não mudam: não repita os temas delas.
+- Feed: só a pauta (2 ganchos de tipos diferentes e o porquê com o número), sem roteiro nem legenda. Stories: 3 a 5 telas prontas em "partes".
+- "visual" em toda pauta: a ideia da arte, fotos e fundos concretos.
+Escreva em português do Brasil, simples e direto. Responda só com um JSON neste formato (válido, sem texto antes nem depois, sem bloco de código):
+${FORMATO_REPLANO}`;
 
 const SISTEMA_NICHO = `Você acha perfis de referência do Instagram para o radar de conteúdo de um cliente da Produtora Arion: perfis grandes do mesmo nicho que servem de MODELO (os posts deles com mais alcance mostram o padrão que funciona para esse público).
 Critérios, nesta ordem:
@@ -304,6 +341,8 @@ export interface EntradaPlano {
   produtos: ProdutoRadar[];
   perfilEmpresa: string;
   diagnostico: Diagnostico;
+  /** O plano de social media (o da equipe manda). */
+  plano?: { plano: PlanoSocial; origem: OrigemPlano } | null;
 }
 
 function blocoCliente(c: ClienteRadar, produtos: ProdutoRadar[], perfil: string, limiteProduto: number) {
@@ -410,6 +449,8 @@ export async function escreverPlano(client: Anthropic, modelos: Modelos, e: Entr
     '',
     '## Pautas anteriores (não repetir)',
     e.diagnostico.pautasAnteriores.join(' · ') || 'nenhuma',
+    '',
+    e.plano ? textoPlano(e.plano.plano, e.plano.origem) : '## Plano de social media\nAinda não definido: proponha um em "plano".',
   ].join('\n');
   const r = await chamar(client, {
     modelo: modelos.plano,
@@ -461,4 +502,56 @@ export async function escreverRoteiro(client: Anthropic, modelos: Modelos, e: En
   const { json, uso } = await comJson(client, modelos, r, FORMATO_ROTEIRO, 16000);
   if (!json) throw new Error('O Claude não devolveu o roteiro num JSON válido.');
   return { roteiro: json, uso };
+}
+
+export interface EntradaReplano {
+  hoje: string;
+  cliente: ClienteRadar;
+  produtos: ProdutoRadar[];
+  perfilEmpresa: string;
+  formatos: string[];
+  plano: { plano: PlanoSocial; origem: OrigemPlano };
+  /** O que a equipe mudou no plano, em texto (ex.: série nova às quintas). */
+  mudou: string;
+  livres: any[];
+  travadas: any[];
+  ganchosQueFuncionam: { gancho: string; tipo: string; nota: number }[];
+}
+
+/** O mínimo de uma pauta para o Claude replanejar (sem roteiro). */
+export const pautaParaReplano = (p: any) => ({
+  id: p.id, dia: p.dia, hora: p.hora, formato: p.formato, pilar: p.pilar, estilo: p.estilo, produto: p.produto,
+  titulo: p.titulo, ganchos: p.ganchos, porque: p.porque, serie: p.serie, serieId: p.serieId,
+});
+
+/** Refaz os próximos posts livres do plano da vez com o plano de social media novo (uma chamada, sem busca). */
+export async function escreverReplano(client: Anthropic, modelos: Modelos, e: EntradaReplano): Promise<{ json: any; uso: UsoIa }> {
+  const conteudo = [
+    `Hoje: ${e.hoje}`,
+    blocoCliente(e.cliente, e.produtos, e.perfilEmpresa, 1200),
+    '',
+    `Formatos que o cliente usa: ${e.formatos.join(', ')}`,
+    textoPlano(e.plano.plano, e.plano.origem),
+    e.mudou ? `\nO que a equipe mudou: ${corta(e.mudou, 1500)}` : '',
+    '',
+    '## Pautas livres (refaça todas, com o mesmo id, dia e hora)',
+    JSON.stringify(e.livres.map(pautaParaReplano)),
+    '',
+    '## Pautas travadas (não mudam; contam no mix)',
+    JSON.stringify(e.travadas.map((p) => ({ id: p.id, dia: p.dia, formato: p.formato, pilar: p.pilar, titulo: p.titulo, serieId: p.serieId }))),
+    '',
+    '## Ganchos que já funcionaram na conta (referência de tom, não copiar)',
+    JSON.stringify(e.ganchosQueFuncionam.slice(0, 5)),
+  ].join('\n');
+  const r = await chamar(client, {
+    modelo: modelos.plano,
+    sistema: [PLAYBOOK, `${CONFORMIDADE}\n\n${TAREFA_REPLANO}`],
+    conteudo,
+    maxTokens: 24000,
+    buscas: 0,
+    esforco: 'medium',
+  });
+  const { json, uso } = await comJson(client, modelos, r, FORMATO_REPLANO, 24000);
+  if (!json) throw new Error('O Claude não devolveu os posts refeitos num JSON válido.');
+  return { json, uso };
 }

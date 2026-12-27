@@ -9,7 +9,10 @@ import {
   inicioJanelaColeta, lerJsonSeguro, proximaParaRoteiro, texto1, versaoPauta,
 } from './estudio-util';
 import { Diagnostico } from './radar-diagnostico';
-import { ClienteRadar, Modelos, ProdutoRadar, UsoIa, escreverPlano, escreverRoteiro, modelosDoAmbiente } from './radar-ia';
+import { ClienteRadar, Modelos, ProdutoRadar, UsoIa, escreverPlano, escreverReplano, escreverRoteiro, modelosDoAmbiente, pautaParaReplano } from './radar-ia';
+import {
+  OrigemPlano, PlanoSocial, mixDasPautas, normalizarPlanoSocial, planoCalculado, remendosDeNome, remendosDoReplano, renomeadas, travada,
+} from './radar-plano';
 import { RITMOS, Ritmo, frequenciaDe, frequenciaDoRitmo, ritmoDe } from './radar-ritmo';
 
 export type MotorRadar = 'computador' | 'api';
@@ -37,6 +40,12 @@ export interface SituacaoRitmo {
 }
 
 /** A resposta do cliente a uma pauta: a mesma das peças, mais o que ele viu (só a ideia ou já o roteiro). */
+/** O plano de social media como a tela recebe: o que vale, de onde veio e o mix real da quinzena. */
+export interface SituacaoPlano extends PlanoSocial {
+  origem: OrigemPlano;
+  mixReal: PlanoSocial['mix'] | null;
+}
+
 export interface RespostaPauta extends AvaliacaoPublica {
   etapa: 'pauta' | 'roteiro';
 }
@@ -53,6 +62,8 @@ interface CustoIa {
 }
 
 const PASTA_ROTEIROS = 'radar-roteiros';
+/** Os posts refeitos pelo computador quando a equipe muda o plano de social media (postagens/radar-replano.json). */
+const ARQ_REPLANO = 'radar-replano.json';
 const MAX_REMENDOS = 300;
 const corte = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : v);
 
@@ -174,9 +185,20 @@ export class EstudioRadarService {
     return { ritmo, nome: RITMOS[ritmo].nome, ...frequenciaDe(social) };
   }
 
+  private async social(c: ClienteEstudio): Promise<any> {
+    return (await this.estudio.lerJson(`${c.pasta}/postagens/social.json`).catch(() => null)) ?? {};
+  }
+
   async ritmoDoCliente(c: ClienteEstudio): Promise<SituacaoRitmo> {
-    const social = await this.estudio.lerJson(`${c.pasta}/postagens/social.json`).catch(() => null);
-    return this.situacaoRitmo(social ?? {});
+    return this.situacaoRitmo(await this.social(c));
+  }
+
+  /** O plano que vale: o da equipe (social.json › plano), o que o radar propôs ou o tirado do radar antigo. */
+  private planoQueVale(social: any, radar: any): { plano: PlanoSocial; origem: OrigemPlano } | null {
+    const daEquipe = normalizarPlanoSocial(social?.plano);
+    if (daEquipe) return { plano: daEquipe, origem: 'equipe' };
+    if (radar?.plano) return { plano: radar.plano, origem: 'plano' };
+    return radar?.roteiros ? { plano: planoCalculado(radar), origem: 'calculado' } : null;
   }
 
   /**
@@ -215,7 +237,7 @@ export class EstudioRadarService {
           slug: c.slug,
           acao: 'radar',
           // O ritmo vai junto do diagnóstico (postagens/dados/diagnostico.json, que o Claude Code lê).
-          params: { pasta: `${c.pasta}/postagens`, quinzena: diagnostico.quinzena, diagnostico: { ...diagnostico, ritmo: await this.ritmoDoCliente(c) } },
+          params: { pasta: `${c.pasta}/postagens`, quinzena: diagnostico.quinzena, diagnostico: { ...diagnostico, ritmo: await this.ritmoDoCliente(c), plano: planoPlano(await this.planoParaNovo(customerId, c)) } },
         });
         return {
           ok: true,
@@ -233,6 +255,7 @@ export class EstudioRadarService {
       quinzena: diagnostico.quinzena,
       ...ctx,
       diagnostico,
+      plano: await this.planoParaNovo(customerId, c),
     });
     const radar = { ...plano, versao: 2, atualizado: diagnostico.hoje, atualizadoEm: new Date().toISOString(), quinzena: diagnostico.quinzena, origem: 'servidor', modelo: this.modelos.plano };
     const pautas = Array.isArray(radar.roteiros) ? radar.roteiros.length : 0;
@@ -240,6 +263,13 @@ export class EstudioRadarService {
     await this.banco.salvarColeta(customerId, 'radar', radar);
     await this.registrarCusto(customerId, 'plano', this.modelos.plano, uso);
     return { ok: true, texto: `Plano da quinzena com ${pautas} pautas (${this.modelos.plano}, US$ ${(uso.custoUsd ?? 0).toFixed(2)}).`, uso, modelo: this.modelos.plano };
+  }
+
+  /** O plano de social media que o próximo plano da quinzena segue (o da equipe, ou a proposta do radar da vez). */
+  private async planoParaNovo(customerId: string, c: ClienteEstudio) {
+    const [social, base] = await Promise.all([this.social(c), this.estudio.radar(customerId).catch(() => null) as Promise<any>]);
+    const r = this.planoQueVale(social, base?.radar ?? null);
+    return r && r.origem !== 'calculado' ? r : r && r.plano.series.length ? r : null;
   }
 
   // ── custo de IA por cliente ────────────────────────────────────────────────
@@ -299,14 +329,30 @@ export class EstudioRadarService {
       .map((j) => remendoDoRoteiro(String(j.id ?? '').toUpperCase(), texto1(j.em) || new Date(0).toISOString(), j.roteiro, j.pauta));
   }
 
+  /** Os próximos posts que o computador refez com o plano novo (postagens/radar-replano.json), para este radar. */
+  private async replanoDoDrive(pasta: string, base: string, livres?: Set<string>): Promise<RemendoPauta[]> {
+    const rel = `${pasta}/postagens/${ARQ_REPLANO}`;
+    const info = (await this.estudio.arquivos.listar(`${pasta}/postagens`).catch(() => [])).find((e) => !e.pasta && e.nome === ARQ_REPLANO);
+    if (!info) return [];
+    let json = this.cacheDrive.get(rel)?.mod === info.modificado ? this.cacheDrive.get(rel)!.json : null;
+    if (!json) {
+      json = lerJsonSeguro(await this.estudio.lerTexto(rel).catch(() => null));
+      this.cacheDrive.set(rel, { mod: info.modificado, json });
+    }
+    if (!json || texto1(json.base) !== base) return [];
+    const ids = livres ?? new Set<string>((Array.isArray(json.livres) ? json.livres : []).map((x: unknown) => texto1(x).toUpperCase()));
+    return remendosDoReplano(json, ids, texto1(json.em) || new Date(0).toISOString());
+  }
+
   private async edicoes(customerId: string, base: string) {
     const d = (await this.banco.coleta<{ base: string; remendos: RemendoPauta[] }>(customerId, 'radar-edicoes').catch(() => null))?.dados;
     return d && d.base === base && Array.isArray(d.remendos) ? d.remendos : [];
   }
 
-  private async salvarRemendo(customerId: string, base: string, r: RemendoPauta) {
+  private async salvarRemendo(customerId: string, base: string, ...r: RemendoPauta[]) {
+    if (!r.length) return;
     const atuais = await this.edicoes(customerId, base);
-    await this.banco.salvarColeta(customerId, 'radar-edicoes', { base, remendos: [...atuais, r].slice(-MAX_REMENDOS) });
+    await this.banco.salvarColeta(customerId, 'radar-edicoes', { base, remendos: [...atuais, ...r].slice(-MAX_REMENDOS) });
   }
 
   /** As respostas do cliente às pautas deste radar (a de uma versão anterior da pauta vem marcada). */
@@ -342,23 +388,27 @@ export class EstudioRadarService {
     const base: any = await this.estudio.radar(customerId);
     if (!base?.vinculado) return base;
     const c = await this.estudio.clienteDo(customerId);
-    const [diagB, diagDrive, motor, todos, produtos, ritmo] = await Promise.all([
+    const [diagB, diagDrive, motor, todos, produtos, social] = await Promise.all([
       this.banco.coleta<Diagnostico>(customerId, 'diagnostico').catch(() => null),
       c ? this.estudio.lerJson<Diagnostico>(`${c.pasta}/postagens/dados/diagnostico.json`).catch(() => null) : Promise.resolve(null),
       this.situacaoMotor(),
       this.trabalhos.lista(customerId),
       c ? this.estudio.produtosDoCliente(c).catch(() => []) : Promise.resolve([]),
-      c ? this.ritmoDoCliente(c) : Promise.resolve(this.situacaoRitmo({})),
+      c ? this.social(c) : Promise.resolve({}),
     ]);
     let radar = base.radar;
     const chave = radar ? chaveRadar(radar) : '';
     if (radar && chave && c) {
-      const [doBanco, doDrive] = await Promise.all([this.edicoes(customerId, chave), this.remendosDoDrive(c.pasta, chave)]);
-      radar = aplicarRemendos(radar, [...doDrive, ...doBanco]);
+      const [doBanco, doDrive, replano] = await Promise.all([
+        this.edicoes(customerId, chave),
+        this.remendosDoDrive(c.pasta, chave),
+        this.replanoDoDrive(c.pasta, chave),
+      ]);
+      radar = aplicarRemendos(radar, [...doDrive, ...replano, ...doBanco]);
     }
     const diagnostico =
       diagB?.dados && (!diagDrive || texto1(diagB.dados.calculadoEm) >= texto1(diagDrive.calculadoEm)) ? diagB.dados : diagDrive;
-    const pedidos = todos.filter((t: any) => ['radar', 'roteiro'].includes(t.acao)).slice(0, 6);
+    const pedidos = todos.filter((t: any) => ['radar', 'roteiro', 'replanejar'].includes(t.acao)).slice(0, 6);
     const [respostas, envio] = radar && chave
       ? await Promise.all([this.respostas(customerId, chave, radar.roteiros), this.envio(customerId, chave)])
       : [{} as Record<string, RespostaPauta>, null];
@@ -374,9 +424,16 @@ export class EstudioRadarService {
       envio,
       respostas,
       produtos: (produtos as any[]).map((p) => ({ slug: texto1(p.slug), nome: texto1(p.nome) || texto1(p.slug) })),
-      ritmo,
+      ritmo: this.situacaoRitmo(social),
+      plano: this.situacaoPlano(social, radar),
     };
     return opcoes.cliente ? paraCliente(completo) : completo;
+  }
+
+  private situacaoPlano(social: any, radar: any): SituacaoPlano | null {
+    const r = this.planoQueVale(social, radar);
+    if (!r) return null;
+    return { ...r.plano, origem: r.origem, mixReal: radar?.roteiros ? mixDasPautas(radar.roteiros) : null };
   }
 
   // ── edições da equipe ──────────────────────────────────────────────────────
@@ -410,6 +467,102 @@ export class EstudioRadarService {
     const soStatus = Object.keys(limpos).every((k) => k === 'status');
     await this.salvarRemendo(customerId, chave, { id: pid, em, campos: soStatus ? limpos : { ...limpos, editadoEm: em } });
     return this.radarCompleto(customerId);
+  }
+
+  // ── plano de social media ──────────────────────────────────────────────────
+
+  /**
+   * Salva o plano de social media em postagens/social.json › plano: daí em diante ele vale para os planos da
+   * quinzena. Série renomeada: o nome muda nos posts de hoje em diante do plano da vez (sem pedir nova
+   * resposta do cliente). Com `refazer`, os próximos posts livres são refeitos com o plano novo.
+   */
+  async salvarPlano(customerId: string, dados: unknown, opcoes: { refazer?: boolean; mudou?: string; chave?: string } = {}) {
+    const c = await this.estudio.clienteDo(customerId);
+    if (!c) throw new NotFoundException('Este cliente ainda não está ligado a uma pasta do Estúdio de Criativos.');
+    const fonte = this.estudio.arquivos;
+    if (!fonte.podeGravar) {
+      throw new BadRequestException('O site ainda não pode gravar no Google Drive. Em Conexões, clique em "Conectar Google Drive".');
+    }
+    const novo = normalizarPlanoSocial(dados);
+    if (!novo) throw new BadRequestException('Plano inválido.');
+    const completo: any = await this.radarCompleto(customerId);
+    if (opcoes.chave && completo?.chave && opcoes.chave !== completo.chave) {
+      throw new BadRequestException('O plano da quinzena foi refeito enquanto você editava. Recarregue a tela.');
+    }
+    const em = new Date().toISOString();
+    novo.editadoEm = em;
+    const social = await this.social(c);
+    const antes = this.planoQueVale(social, completo?.radar)?.plano ?? null;
+    await fonte.gravar(`${c.pasta}/postagens/social.json`, JSON.stringify({ ...social, plano: novo }, null, 2) + '\n');
+    let renomeados = 0;
+    if (completo?.radar && completo.chave) {
+      const r = remendosDeNome(completo.radar.roteiros, renomeadas(antes, novo), novo, hojeBrasil(), em);
+      await this.salvarRemendo(customerId, completo.chave, ...r);
+      renomeados = r.length;
+    }
+    if (!opcoes.refazer || !completo?.radar) return { renomeados, refeitos: 0, pedido: null, radar: await this.radarCompleto(customerId) };
+    const refeito = await this.replanejar(customerId, texto1(opcoes.mudou));
+    return { renomeados, ...refeito };
+  }
+
+  /**
+   * Refaz os próximos posts livres do plano da vez com o plano de social media que vale agora: o dia e a hora
+   * ficam, o resto pode mudar. Livres = de hoje em diante, sem aprovação nem resposta do cliente (ver travada).
+   */
+  async replanejar(customerId: string, mudou = '') {
+    const c = await this.estudio.clienteDo(customerId);
+    if (!c) throw new NotFoundException('Este cliente não está ligado ao Estúdio.');
+    const completo: any = await this.radarCompleto(customerId);
+    if (!completo?.radar || !completo.chave) throw new NotFoundException('Este cliente ainda não tem plano da quinzena.');
+    const hoje = hojeBrasil();
+    const respondida = (id: string) => !!completo.respostas?.[id] && !completo.respostas[id].desatualizada;
+    const pautas: Pauta[] = completo.radar.roteiros;
+    const livres = pautas.filter((p) => !travada(p, respondida(p.id), hoje));
+    const travadas = pautas.filter((p) => p.status !== 'descartada' && travada(p, respondida(p.id), hoje));
+    if (!livres.length) {
+      throw new BadRequestException('Nenhum post daqui em diante está livre para refazer: os próximos já foram aprovados ou respondidos. Ajuste um por um em "Pedir ajuste".');
+    }
+    const plano = this.planoQueVale(await this.social(c), completo.radar);
+    if (!plano) throw new BadRequestException('Este cliente ainda não tem plano de social media.');
+    const resumoTravada = (p: Pauta) => ({ id: p.id, dia: p.dia, formato: p.formato, pilar: p.pilar, titulo: p.titulo, serieId: p.serieId });
+    const m = await this.situacaoMotor();
+    if (m.usa === 'computador') {
+      const t = await this.trabalhos.pedir({
+        customerId,
+        slug: c.slug,
+        acao: 'replanejar',
+        params: {
+          pasta: `${c.pasta}/postagens`,
+          base: completo.chave,
+          plano,
+          mudou: texto1(mudou).slice(0, 1500),
+          livres: livres.map(pautaParaReplano),
+          travadas: travadas.map(resumoTravada),
+        },
+      });
+      return { refeitos: 0, pedido: t, radar: await this.radarCompleto(customerId) };
+    }
+    if (m.usa !== 'api' || !this.ia) {
+      throw new BadRequestException('Sem o computador do estúdio e sem a chave da API do Claude não dá para refazer os posts.');
+    }
+    const ctx = await this.contextoCliente(c);
+    const diag = (await this.banco.coleta<Diagnostico>(customerId, 'diagnostico').catch(() => null))?.dados;
+    const { json, uso } = await escreverReplano(this.ia, this.modelos, {
+      hoje,
+      cliente: ctx.cliente,
+      produtos: ctx.produtos,
+      perfilEmpresa: ctx.perfilEmpresa,
+      formatos: ctx.formatos,
+      plano,
+      mudou: texto1(mudou),
+      livres,
+      travadas,
+      ganchosQueFuncionam: diag?.posts?.ganchos ?? [],
+    });
+    const r = remendosDoReplano(json, new Set(livres.map((p) => p.id)), new Date().toISOString());
+    await this.salvarRemendo(customerId, completo.chave, ...r);
+    await this.registrarCusto(customerId, 'replano', this.modelos.plano, uso);
+    return { refeitos: r.length, pedido: null, radar: await this.radarCompleto(customerId) };
   }
 
   /** Escreve (ou ajusta, com instrução) o roteiro de uma pauta: na fila do computador ou pela API. */
@@ -576,11 +729,14 @@ export class EstudioRadarService {
   }
 }
 
+/** O plano no diagnostico.json do computador: os campos do plano + a origem ("equipe" = siga). */
+const planoPlano = (r: { plano: PlanoSocial; origem: OrigemPlano } | null) => (r ? { ...r.plano, origem: r.origem } : null);
+
 /** Um roteiro escrito pelo Claude vira remendo da pauta (os campos da pauta, no ajuste, também). */
 export function remendoDoRoteiro(id: string, em: string, roteiro: any, pauta?: any): RemendoPauta {
   const campos: Record<string, unknown> = {};
   const r = roteiro && typeof roteiro === 'object' ? roteiro : {};
-  for (const k of ['gancho', 'loop', 'duracao', 'partes', 'legenda', 'cta', 'hashtags', 'edicao', 'kit']) if (r[k] != null && r[k] !== '') campos[k] = r[k];
+  for (const k of ['gancho', 'loop', 'duracao', 'partes', 'legenda', 'cta', 'hashtags', 'edicao', 'kit', 'visual']) if (r[k] != null && r[k] !== '') campos[k] = r[k];
   const p = pauta && typeof pauta === 'object' ? pauta : {};
   for (const k of ['titulo', 'ganchos', 'porque', 'formato', 'estilo', 'dia', 'hora']) if (p[k] != null && p[k] !== '' && !(Array.isArray(p[k]) && !p[k].length)) campos[k] = p[k];
   // Pauta que ganhou roteiro conta como aprovada (a equipe pediu o roteiro dela).
@@ -589,7 +745,7 @@ export function remendoDoRoteiro(id: string, em: string, roteiro: any, pauta?: a
 
 /**
  * O que o cliente recebe: só o plano que a equipe enviou, sem as pautas descartadas e sem o que é da
- * equipe (custo de IA, motor, pedidos do computador).
+ * equipe (custo de IA, motor, pedidos do computador, o porquê e a origem de cada ideia).
  */
 export function paraCliente(completo: any) {
   const c = { ...completo, paraCliente: true };
@@ -599,8 +755,11 @@ export function paraCliente(completo: any) {
   delete c.automatico;
   delete c.ritmo;
   if (!c.radar) return c;
-  if (!c.envio) return { ...c, radar: null, respostas: {}, aguardandoEquipe: true };
-  const roteiros = (c.radar.roteiros as Pauta[]).filter((p) => p.status !== 'descartada');
+  if (!c.envio) return { ...c, radar: null, plano: null, respostas: {}, aguardandoEquipe: true };
+  // O porquê e a origem da ideia ("padrão do @perfil") são da equipe.
+  const roteiros = (c.radar.roteiros as Pauta[])
+    .filter((p) => p.status !== 'descartada')
+    .map((p) => ({ ...p, porque: '', fonte: '' }));
   const visiveis = new Set(roteiros.map((p) => p.id));
   return {
     ...c,

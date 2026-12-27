@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { AdminOnlyGuard, AuthUser, SupabaseAuthGuard } from '../auth/supabase-auth.guard';
 import { EstudioColetaService } from './estudio-coleta.service';
 import { EstudioRadarService } from './estudio-radar.service';
-import { AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, MotorRadarDto, RitmoRadarDto, RoteiroPautaDto, VinculoDto } from './estudio.dto';
+import { AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, MotorRadarDto, PlanoSocialDto, RitmoRadarDto, RoteiroPautaDto, VinculoDto } from './estudio.dto';
 import { EstudioService } from './estudio.service';
 
 function isAdmin(req: any): boolean {
@@ -98,6 +98,17 @@ export class EstudioController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   enviarRadar(@Param('customerId') customerId: string, @Body() dto: EnvioRadarDto) {
     return this.radarSvc.enviarAoCliente(customerId, dto.chave ?? '', dto.enviar);
+  }
+
+  /**
+   * Plano de social media deste cliente (ideia do perfil, séries, mix): vale para os próximos planos. Série
+   * renomeada muda o nome nos posts de hoje em diante; refazer = refaz os próximos posts livres com o plano novo.
+   */
+  @Put(':customerId/radar/plano')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  salvarPlano(@Param('customerId') customerId: string, @Body() dto: PlanoSocialDto) {
+    return this.radarSvc.salvarPlano(customerId, dto.plano, { refazer: dto.refazer, mudou: dto.mudou, chave: dto.chave });
   }
 
   /** Ritmo do plano deste cliente: completo (o de sempre) ou começo leve. Vale a partir do próximo plano. */

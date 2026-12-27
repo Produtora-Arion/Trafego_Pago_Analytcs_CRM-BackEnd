@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { normalizarPlanoSocial, normalizarVisual } from './radar-plano';
 
 /**
  * Convenções do Estúdio de Criativos (o projeto local `Criativos`, cujos arquivos ficam
@@ -265,6 +266,8 @@ export function normalizarPauta(x: any, id: string) {
     objetivo: umDe(OBJETIVOS_PAUTA, x.objetivo),
     status: umDe(STATUS_PAUTA, x.status) || 'proposta',
     serie: x.serie === true,
+    /** A série do plano de social media (s1, s2…): não muda quando a série é renomeada. */
+    serieId: /^s\d{1,2}$/.test(texto1(x.serieId)) ? texto1(x.serieId) : '',
     produto: texto1(x.produto) || 'empresa',
     titulo: texto1(x.titulo),
     gancho,
@@ -289,6 +292,8 @@ export function normalizarPauta(x: any, id: string) {
       : null,
     fonte: texto1(x.fonte),
     porque: texto1(x.porque),
+    /** Ideias de visual (arte, fotos, fundos) para quem produz. */
+    visual: normalizarVisual(x.visual),
     /** Quando o roteiro completo foi escrito (vazio = só a pauta). */
     roteiroEm: texto1(x.roteiroEm),
     editadoEm: texto1(x.editadoEm),
@@ -303,7 +308,7 @@ export const chaveRadar = (r: any) => texto1(r?.atualizadoEm) || texto1(r?.atual
 /** Campos que a equipe pode mudar numa pauta pelo site. */
 export const CAMPOS_EDITAVEIS = [
   'titulo', 'gancho', 'ganchos', 'dia', 'hora', 'formato', 'pilar', 'estilo', 'objetivo', 'status', 'porque',
-  'partes', 'legenda', 'cta', 'hashtags', 'duracao', 'edicao',
+  'partes', 'legenda', 'cta', 'hashtags', 'duracao', 'edicao', 'visual',
 ] as const;
 
 /** Mudança numa pauta: uma edição do site ou um roteiro escrito pelo Claude (em = quando; a mais nova vale por cima). */
@@ -388,6 +393,8 @@ export function normalizarRadar(r: any) {
       .filter((x) => x.tema)
       .slice(0, 6),
     serie: serie && texto1(serie.nome) ? { nome: texto1(serie.nome), ideia: texto1(serie.ideia), dia: texto1(serie.dia) } : null,
+    /** O plano de social media que este radar propôs (o da equipe fica em social.json › plano e vale por cima). */
+    plano: normalizarPlanoSocial(r.plano),
     blog: objs(r.blog)
       .map((x) => ({
         titulo: texto1(x.titulo),
