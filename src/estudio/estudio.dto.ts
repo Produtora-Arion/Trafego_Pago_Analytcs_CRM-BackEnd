@@ -85,3 +85,26 @@ export class RitmoRadarDto {
   @IsIn(['completo', 'leve'])
   ritmo: 'completo' | 'leve';
 }
+
+/** Plano de social media do cliente (ideia do perfil, séries, mix). O servidor normaliza o conteúdo. */
+export class PlanoSocialDto {
+  @IsObject()
+  plano: Record<string, unknown>;
+
+  /** true = refazer agora os próximos posts livres do plano da quinzena com o plano novo. */
+  @IsOptional()
+  @IsBoolean()
+  refazer?: boolean;
+
+  /** O que mudou, em poucas palavras (vai para o Claude no "refazer"). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(1500)
+  mudou?: string;
+
+  /** A versão do radar que a tela mostrava. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  chave?: string;
+}

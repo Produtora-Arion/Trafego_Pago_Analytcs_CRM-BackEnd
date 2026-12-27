@@ -14,6 +14,7 @@ export const ACOES_TRABALHO: Record<string, string> = {
   'ajustes-postagens': 'Aplicar os ajustes das postagens',
   radar: 'Escrever o plano da quinzena (radar de conteúdo)',
   roteiro: 'Escrever o roteiro de uma pauta do radar',
+  replanejar: 'Refazer os próximos posts com o plano novo',
   render: 'Gerar as imagens da semana',
   'render-postagens': 'Gerar as imagens das postagens',
   modelos: 'Refazer as prévias dos modelos',
