@@ -246,13 +246,17 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
       const grande = (p: any) => (Number(p?.seguidores) || 0) >= minimo;
       const peso = (p: any) => (Number(p?.seguidores) || 0) * Math.max(Number(p?.engajamento) || 0, 0.1);
       const pequenos = new Set(daLista(nichoBanco.pequenos));
+      // O que a equipe disse no Radar: recusado sai e não volta; querido fica mesmo sendo menor que o mínimo.
+      const naoQuer = new Set(daLista(social.perfisRecusados).map((u) => u.toLowerCase()));
+      const quer = new Set(daLista(social.perfisQueridos).map((u) => u.toLowerCase()));
+      for (const u of [...pequenos]) if (quer.has(u.toLowerCase())) pequenos.delete(u);
       let lista = [
         ...new Set([
           ...daLista(social.concorrentes),
           ...daLista(nichoBanco.perfis),
           ...daLista((radarAnterior?.concorrentes ?? []).map((x: any) => x?.arroba)),
         ]),
-      ].filter((u) => !pequenos.has(u));
+      ].filter((u) => !pequenos.has(u) && !naoQuer.has(u.toLowerCase()));
       const buscouEm = Date.parse(nichoBanco.buscadoEm ?? '') || 0;
       const validos = (nichoBanco.validos ?? lista.length) as number;
       const desde = Date.now() - buscouEm;
@@ -260,10 +264,10 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
       const buscar = nichoBanco.criterio !== CRITERIO_NICHO || (validos < 5 && desde > 3 * 24 * HORA) || desde > DIAS_BUSCA_NICHO * 24 * HORA;
       if (this.ia && buscar) {
         try {
-          const sugestao = await sugerirPerfisDoNicho(this.ia, this.radar.modelos.plano, ctx, [...lista, ...daLista(nichoBanco.recusados), ...pequenos]);
+          const sugestao = await sugerirPerfisDoNicho(this.ia, this.radar.modelos.plano, ctx, [...lista, ...daLista(nichoBanco.recusados), ...pequenos, ...naoQuer]);
           somar(sugestao.uso);
           await this.radar.registrarCusto(customerId, 'nicho', this.radar.modelos.plano, sugestao.uso);
-          const candidatos = daLista(sugestao.perfis).filter((u) => !lista.includes(u));
+          const candidatos = daLista(sugestao.perfis).filter((u) => !lista.includes(u) && !naoQuer.has(u.toLowerCase()));
           if (candidatos.length) {
             const teste = await lerConcorrentes(token, r.igId, candidatos, historico, hoje);
             const lidos = teste.concorrentes.perfis.filter((p: any) => !p.erro);
@@ -293,6 +297,7 @@ export class EstudioColetaService implements OnApplicationBootstrap, OnModuleDes
           .sort((a: any, b: any) => (Number(b.seguidores) || 0) - (Number(a.seguidores) || 0));
         const grandes = lidos.filter(grande);
         const manter = new Set((grandes.length >= 3 ? grandes : lidos.slice(0, 3)).map((p: any) => limparArroba(p.arroba)));
+        for (const p of lidos) if (quer.has(limparArroba(p.arroba).toLowerCase())) manter.add(limparArroba(p.arroba));
         for (const p of lidos) if (!manter.has(limparArroba(p.arroba))) pequenos.add(limparArroba(p.arroba));
         concorrentes = { ...nicho.concorrentes, perfis: nicho.concorrentes.perfis.filter((p: any) => p.erro || manter.has(limparArroba(p.arroba))) };
         await this.banco.salvarColeta(customerId, 'concorrentes', concorrentes);

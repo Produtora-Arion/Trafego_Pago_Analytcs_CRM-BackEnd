@@ -97,14 +97,25 @@ const LISTA_ESTILOS = Object.keys(ESTILOS).join(' | ');
 const LISTA_PILARES = Object.keys(PILARES).join(' | ');
 
 export const FORMATO_PLANO = `{
+  "relatorio": {
+    "ideia": "a ideia para estes 15 dias em 2 a 4 frases: o que o perfil vai fazer e por quê",
+    "base": ["o que você usou dos dados da empresa, do produto e do perfil (1 frase cada; ex.: o produto X atende quem teve o benefício negado: as pautas falam com essa pessoa)"],
+    "passos": [{ "onde": "Google | Instagram do cliente | Perfis do nicho | Comentários | Notícias | Facebook | YouTube | TikTok | Fórum | Site do cliente | Google Meu Negócio", "busca": "o que você buscou ou olhou", "porque": "por que buscou isso, ligado à empresa, ao produto ou ao perfil", "achou": "o que achou, com o número", "link": "https://… (quando houver)" }]
+  },
+  "analises": {
+    "site": { "resumo": "1 ou 2 frases sobre o site e as páginas", "itens": [{ "tipo": "falta | mudar | ideia | ok", "texto": "o que fazer, direto", "porque": "o número ou o motivo", "onde": "a página (URL) ou a parte do site" }] },
+    "gmn": { "resumo": "1 ou 2 frases sobre o perfil no Google Meu Negócio", "itens": [{ "tipo": "falta | mudar | ideia | ok", "texto": "…", "porque": "…", "onde": "…" }] }
+  },
   "resumo": "markdown curto: a leitura da quinzena em 3 a 5 pontos, cada um com o número que o sustenta",
   "decisoes": ["o que muda nesta quinzena e por quê, com o número (ex.: mais carrossel: salvamentos 2× a média da conta)"],
   "emAlta": [{ "tema": "assunto curto", "porque": "por que está em alta para este público", "sinal": "busca | nicho | comentarios | novidade | campanha", "numero": "22.200 buscas/mês · +40% em 3 meses" }],
   "serie": { "nome": "nome do quadro fixo principal", "ideia": "o que é", "dia": "quarta" },
   "plano": {
     "ideia": "a ideia do perfil em 2 ou 3 frases simples: para quem fala, sobre o quê, com que jeito",
+    "temas": [{ "id": "t1", "nome": "área ou tema do perfil (ex.: Benefício negado)", "produto": "<slug> ou vazio (empresa)", "ativo": true, "ideia": "o que entra nele, em 1 frase" }],
     "series": [{ "id": "s1", "nome": "nome do quadro", "dia": "segunda", "formato": "reels", "ideia": "o que é, em 1 frase" }],
-    "mix": { "conteudo": 60, "pessoal": 25, "convite": 15 }
+    "mix": { "conteudo": 60, "pessoal": 25, "convite": 15 },
+    "tiktok": "1 ou 2 frases: quais Reels vão também para o TikTok (o mesmo vídeo, sem gravar de novo) e o que é só do TikTok"
   },
   "roteiros": [{
     "id": "R1", "dia": "AAAA-MM-DD", "hora": "19:00", "formato": "reels | carrossel | post | stories | tiktok", "rede": ["instagram"],
@@ -119,7 +130,7 @@ export const FORMATO_PLANO = `{
   }],
   "blog": [{ "titulo": "título do post", "tese": "a ideia central em 1 frase", "palavraChave": "termo principal", "buscas": 1900, "porque": "…", "produto": "<slug> ou empresa" }],
   "novidades": [{ "titulo": "o que mudou", "resumo": "em 1 ou 2 frases", "fonte": "https://…", "pauta": "como vira conteúdo" }],
-  "pesquisa": [{ "onde": "Google | Notícias | Facebook | YouTube | TikTok | Fórum", "achado": "o que você viu, em 1 frase, com o número quando houver", "link": "https://…" }],
+  "pesquisa": [{ "onde": "Google | Notícias | Facebook | YouTube | TikTok | Fórum", "busca": "o que você buscou", "porque": "por que buscou isso", "achado": "o que você viu, em 1 frase, com o número quando houver", "link": "https://…" }],
   "perguntas": [{ "pergunta": "reescrita, sem nome", "vezes": 7, "produto": "<slug> ou empresa", "fonte": "comentários | pesquisa na web", "pauta": "Reels: a Dra. responde em 30 s" }],
   "sementes": ["5 a 8 termos curtos de busca do Google para medir na próxima quinzena"],
   "fontes": ["links da pesquisa na web"]
@@ -152,9 +163,14 @@ Como decidir:
 - Séries: pelo menos uma toda semana no mesmo dia; nas pautas de uma série, "serie": true, "serieId" com o id dela e o nome exato no começo do título ("Nome da série: tema").
 - "visual" em toda pauta: a ideia da arte (ou da capa do vídeo) ligada ao tema e à data (ex.: calendário do mês quando o assunto é prazo), 1 a 3 fotos que dá para usar ou tirar (do escritório, da pessoa, de objetos; nunca de cliente) e 1 a 3 fundos ou cenários. Concreto e fácil de fazer.
 - Não repita as pautas anteriores (lista no fim).
+- "relatorio" (a equipe lê primeiro, no Radar): a ideia para estes 15 dias; em "base", o que você usou dos dados da empresa, de cada produto e do perfil do Instagram; em "passos", cada pesquisa que você fez (o diagnóstico, as buscas do Google, os perfis do nicho, os comentários, a busca na web, o site e o Google Meu Negócio): onde, o que buscou, por que buscou isso para este cliente e o que achou, com o número. Simples, sem jargão.
+- "plano.temas": as áreas que o perfil trabalha (uma por produto ativo e as da empresa, até 8). Se a equipe já definiu os temas (no fim), devolva os mesmos ids e o mesmo "ativo", e use só os ativos nas pautas.
+- "plano.tiktok" e TikTok: o Reels que serve para o TikTok vai para as duas redes ("rede": ["instagram", "tiktok"]): é o mesmo vídeo, gravado uma vez. Use "formato": "tiktok" só para vídeo que é só do TikTok.
+- "analises": o que o site e as páginas (site) e o perfil no Google Meu Negócio (gmn) precisam, pelo que você viu e pelos números (lista no fim): "falta" (o que não tem e deveria ter), "mudar" (o que está atrapalhando; ex.: a página não repete a promessa do anúncio), "ideia" (o que seria bom ter) e "ok" (o que já está bom). Até 8 itens em cada, diretos. Sem dado para olhar, diga isso no resumo e deixe os itens vazios.
+- O que a equipe disse da pesquisa anterior (no fim, quando houver): perfil recusado nunca volta; achado marcado como errado não se repete.
 - "emAlta": 3 a 5 temas em alta para este público agora, cada um com o sinal e o número.
 - "blog": 2 a 4 pautas para o blog ou site, das buscas com volume e das novidades (advocacia: lei, súmula ou regra que mudou vira tese explicada).
-- "pesquisa": use a busca na web (até 6 buscas) para olhar o tema em vários lugares: Google (o que aparece e o que as pessoas perguntam), notícias, Facebook (páginas e grupos públicos), YouTube, TikTok e fóruns (Reclame Aqui, Reddit, grupos). Cada achado vira um item com "onde" (Google, Notícias, Facebook, YouTube, TikTok, Fórum…), "achado" (o que você viu, em 1 frase, com o número quando houver) e "link" (a página). Só o que você viu de fato; nunca invente. Os links também vão em "fontes".
+- "pesquisa": use a busca na web (até 6 buscas) para olhar o tema em vários lugares: Google (o que aparece e o que as pessoas perguntam), notícias, Facebook (páginas e grupos públicos), YouTube, TikTok e fóruns (Reclame Aqui, Reddit, grupos). Cada achado vira um item com "onde" (Google, Notícias, Facebook, YouTube, TikTok, Fórum…), "busca" (o que você buscou), "porque" (por que buscou isso para este cliente), "achado" (o que você viu, em 1 frase, com o número quando houver) e "link" (a página). Só o que você viu de fato; nunca invente. Os links também vão em "fontes".
 - "novidades": o que mudou no tema nas últimas semanas (lei, norma, decisão, regra de conselho, mudança de plataforma) e tendências de formato do nicho, com a fonte. Sem novidade confiável, deixe a lista vazia; nunca invente.
 - "perguntas": agrupe as perguntas dos comentários por assunto, conte as repetições e reescreva sem nome, @ ou detalhe que identifique alguém. Poucas: complete com as perguntas mais buscadas (fonte "pesquisa na web"). Advocacia e saúde: responder a dúvida em geral, nunca o caso de quem perguntou.
 - "sementes": termos para medir no Google na próxima quinzena (o que o público digita, não o nome do produto).
@@ -343,6 +359,10 @@ export interface EntradaPlano {
   diagnostico: Diagnostico;
   /** O plano de social media (o da equipe manda). */
   plano?: { plano: PlanoSocial; origem: OrigemPlano } | null;
+  /** O que a equipe disse da pesquisa anterior (textoRetorno). */
+  retorno?: string;
+  /** O site, as páginas com os números e o Google Meu Negócio, em texto (para "analises"). */
+  presenca?: string;
 }
 
 function blocoCliente(c: ClienteRadar, produtos: ProdutoRadar[], perfil: string, limiteProduto: number) {
@@ -451,16 +471,18 @@ export async function escreverPlano(client: Anthropic, modelos: Modelos, e: Entr
     e.diagnostico.pautasAnteriores.join(' · ') || 'nenhuma',
     '',
     e.plano ? textoPlano(e.plano.plano, e.plano.origem) : '## Plano de social media\nAinda não definido: proponha um em "plano".',
+    e.presenca ? `\n## Site, páginas e Google Meu Negócio\n${e.presenca}` : '',
+    e.retorno ? `\n${e.retorno}` : '',
   ].join('\n');
   const r = await chamar(client, {
     modelo: modelos.plano,
     sistema: [PLAYBOOK, `${CONFORMIDADE}\n\n${TAREFA_PLANO}`],
     conteudo,
-    maxTokens: 32000,
+    maxTokens: 40000,
     buscas: 6,
     esforco: 'medium',
   });
-  const { json, uso } = await comJson(client, modelos, r, FORMATO_PLANO, 32000);
+  const { json, uso } = await comJson(client, modelos, r, FORMATO_PLANO, 40000);
   if (!json) throw new Error('O Claude não devolveu o plano num JSON válido.');
   return { plano: json, uso };
 }

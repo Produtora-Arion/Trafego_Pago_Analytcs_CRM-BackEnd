@@ -34,10 +34,30 @@ export interface MixPlano {
   convite: number;
 }
 
+/**
+ * Uma área ou tema do perfil (pedido do usuário em 27/12/2026: o perfil pode trabalhar mais de uma área).
+ * O radar propõe as opções (dos produtos e da pesquisa); a equipe liga ou desliga cada uma.
+ */
+export interface TemaPlano {
+  /** t1, t2…: não muda quando o tema é renomeado. */
+  id: string;
+  nome: string;
+  /** Slug do produto do tema, ou vazio (tema da empresa). */
+  produto: string;
+  /** false = a equipe não quer este tema no perfil (o plano não usa). */
+  ativo: boolean;
+  /** O que entra nele, em uma frase. */
+  ideia: string;
+}
+
 export interface PlanoSocial {
   ideia: string;
+  /** As áreas e os temas do perfil (os ativos entram no plano; os desligados, não). */
+  temas: TemaPlano[];
   series: SeriePlano[];
   mix: MixPlano;
+  /** Como o TikTok aproveita os Reels (o mesmo vídeo) e o que é só dele. */
+  tiktok: string;
   editadoEm: string;
 }
 
@@ -57,6 +77,7 @@ export const MIX_PADRAO: MixPlano = { conteudo: 60, pessoal: 25, convite: 15 };
 export const DIAS_SEMANA = ['segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo'] as const;
 const FORMATOS = ['reels', 'carrossel', 'post', 'stories', 'tiktok'];
 const MAX_SERIES = 6;
+const MAX_TEMAS = 8;
 
 /** Pilar da pauta → parte do mix. */
 export const PARTE_DO_PILAR: Record<string, keyof MixPlano> = {
@@ -127,7 +148,44 @@ export function normalizarPlanoSocial(v: any): PlanoSocial | null {
         ideia: txt(s.ideia, 400),
       };
     });
-  return { ideia: txt(v.ideia, 1200), series, mix: normalizarMix(v.mix), editadoEm: txt(v.editadoEm, 40) };
+  return {
+    ideia: txt(v.ideia, 1200),
+    temas: normalizarTemas(v.temas),
+    series,
+    mix: normalizarMix(v.mix),
+    tiktok: txt(v.tiktok, 800),
+    editadoEm: txt(v.editadoEm, 40),
+  };
+}
+
+/** Os temas do perfil: ids t1, t2… sem repetir, nome obrigatório e sem nome repetido; ativo é o padrão. */
+export function normalizarTemas(v: unknown): TemaPlano[] {
+  const vistos = new Set<string>();
+  const nomes = new Set<string>();
+  const r: TemaPlano[] = [];
+  for (const t of Array.isArray(v) ? v : []) {
+    if (r.length >= MAX_TEMAS) break;
+    const x: any = typeof t === 'string' ? { nome: t } : t && typeof t === 'object' ? t : null;
+    const nome = txt(x?.nome, 80);
+    if (!nome || nomes.has(sem(nome))) continue;
+    let id = /^t\d{1,2}$/.test(txt(x.id)) ? txt(x.id) : '';
+    if (!id || vistos.has(id)) {
+      let k = 1;
+      while (vistos.has(`t${k}`)) k++;
+      id = `t${k}`;
+    }
+    vistos.add(id);
+    nomes.add(sem(nome));
+    const produto = txt(x.produto, 60);
+    r.push({
+      id,
+      nome,
+      produto: /^[a-z0-9-]{1,60}$/.test(produto) && produto !== 'empresa' ? produto : '',
+      ativo: x.ativo !== false,
+      ideia: txt(x.ideia, 300),
+    });
+  }
+  return r;
 }
 
 /** O mix real das pautas (sem as descartadas; stories contam como qualquer post). */
@@ -197,7 +255,7 @@ export function planoCalculado(radar: { serie?: { nome: string; ideia: string; d
       ideia: '',
     });
   }
-  return { ideia: '', series, mix: mixDasPautas(pautas) ?? { ...MIX_PADRAO }, editadoEm: '' };
+  return { ideia: '', temas: [], series, mix: mixDasPautas(pautas) ?? { ...MIX_PADRAO }, tiktok: '', editadoEm: '' };
 }
 
 /** A série de uma pauta no plano: pelo serieId, pelo começo do título ou (radar antigo) pela marca "serie". */
@@ -313,11 +371,19 @@ export function textoPlano(p: PlanoSocial, origem: OrigemPlano): string {
   return [
     `## Plano de social media do cliente (${quem})`,
     p.ideia ? `Ideia do perfil: ${p.ideia}` : 'Ideia do perfil: (ainda não escrita: escreva em "plano.ideia")',
+    p.temas.length
+      ? `Áreas e temas do perfil (use só os ativos; devolva todos em "plano.temas" com o mesmo id e o "ativo" que está aqui):\n${p.temas
+          .map((t) => `- ${t.id} · "${t.nome}"${t.produto ? ` · produto ${t.produto}` : ''} · ${t.ativo ? 'ativo' : 'DESLIGADO pela equipe: não usar'}${t.ideia ? ` · ${t.ideia}` : ''}`)
+          .join('\n')}`
+      : 'Áreas e temas: nenhum ainda (proponha em "plano.temas" as áreas que o perfil pode trabalhar: uma por produto e as da empresa).',
     `Mix: ${p.mix.conteudo}% conteúdo (pilares alcance + autoridade) · ${p.mix.pessoal}% vida real e bastidores (conexão) · ${p.mix.convite}% convite para conversar (conversão)`,
     p.series.length
       ? `Séries (use o id em "serieId" nas pautas da série e o nome exato no título):\n${p.series
           .map((s) => `- ${s.id} · "${s.nome}"${s.dia ? ` · toda ${s.dia}` : ''}${s.formato ? ` · ${s.formato}` : ''}${s.ideia ? ` · ${s.ideia}` : ''}`)
           .join('\n')}`
       : 'Séries: nenhuma ainda (proponha uma ou duas em "plano.series").',
+    p.tiktok
+      ? `TikTok: ${p.tiktok}`
+      : 'TikTok: (escreva em "plano.tiktok", em 1 ou 2 frases, como o TikTok aproveita os Reels, o mesmo vídeo, e o que é só dele)',
   ].join('\n');
 }

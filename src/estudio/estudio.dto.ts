@@ -76,8 +76,61 @@ export class EnvioCriativosDto {
 
 /** Quem escreve o radar: o computador do estúdio (assinatura) ou a API. */
 export class MotorRadarDto {
-  @IsIn(['computador', 'api'])
-  motor: 'computador' | 'api';
+  @IsIn(['manual', 'computador', 'api'])
+  motor: 'manual' | 'computador' | 'api';
+}
+
+/** Recomeçar o calendário do plano da vez (ou desfazer). */
+export class RecomecarRadarDto {
+  @IsOptional()
+  @IsBoolean()
+  desfazer?: boolean;
+}
+
+/** O que a equipe disse da pesquisa do radar: um perfil de referência ou um achado. */
+export class RetornoRadarDto {
+  @IsIn(['perfil', 'achado'])
+  tipo: 'perfil' | 'achado';
+
+  /** Perfil: o @ do Instagram. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  arroba?: string;
+
+  /** Achado: o texto como está no radar. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  texto?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  onde?: string;
+
+  /** Perfil: quero | nao · achado: certo | errado · null apaga. */
+  @IsOptional()
+  @IsIn(['quero', 'nao', 'certo', 'errado', null])
+  valor?: 'quero' | 'nao' | 'certo' | 'errado' | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  nota?: string;
+}
+
+/** O que a equipe sabe da medição do site (o que tem no Tag Manager, os eventos de conversão). */
+export class MedicaoNotasDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(3000)
+  gtm?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(3000)
+  eventos?: string;
 }
 
 /** Ritmo do plano de conteúdo do cliente: completo (o de sempre) ou começo leve. */
