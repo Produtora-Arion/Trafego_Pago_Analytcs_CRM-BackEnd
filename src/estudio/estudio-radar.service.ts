@@ -13,9 +13,19 @@ import { ClienteRadar, Modelos, ProdutoRadar, UsoIa, escreverPlano, escreverRepl
 import {
   OrigemPlano, PlanoSocial, mixDasPautas, normalizarPlanoSocial, planoCalculado, remendosDeNome, remendosDoReplano, renomeadas, travada,
 } from './radar-plano';
+import { PedidoRetorno, aplicarRetorno, retornoDe, textoRetorno } from './radar-relatorio';
 import { RITMOS, Ritmo, frequenciaDe, frequenciaDoRitmo, ritmoDe } from './radar-ritmo';
 
-export type MotorRadar = 'computador' | 'api';
+/**
+ * Quem faz a pesquisa e o plano da quinzena:
+ * - manual (padrão desde 27/12/2026, pedido do usuário): o servidor coleta e grava o diagnóstico no Drive, e a
+ *   equipe cola o comando no chat do Claude Code (Antigravity), dentro da assinatura;
+ * - computador: o mesmo, mas sozinho, pela fila do computador do estúdio;
+ * - api: o servidor chama o Claude pela API (custo por token).
+ * Roteiros e "refazer os próximos posts" seguem pelo computador (manual ou computador) ou pela API.
+ */
+export type MotorRadar = 'manual' | 'computador' | 'api';
+const MOTORES: MotorRadar[] = ['manual', 'computador', 'api'];
 
 /** O que o Claude recebe sobre o cliente (igual para o plano e para os roteiros). */
 export interface ContextoCliente {
@@ -62,6 +72,8 @@ interface CustoIa {
 }
 
 const PASTA_ROTEIROS = 'radar-roteiros';
+/** O comando que a equipe cola no chat do Claude Code para a pesquisa da quinzena (motor manual). */
+export const comandoRadar = (slug: string) => `/criativo ${slug} radar`;
 /** Os posts refeitos pelo computador quando a equipe muda o plano de social media (postagens/radar-replano.json). */
 const ARQ_REPLANO = 'radar-replano.json';
 const MAX_REMENDOS = 300;
@@ -115,20 +127,24 @@ export class EstudioRadarService {
 
   async motor(): Promise<MotorRadar> {
     const d = (await this.banco.coleta<{ motor?: string }>('_estudio', 'radar-motor').catch(() => null))?.dados;
-    return d?.motor === 'api' ? 'api' : 'computador';
+    return MOTORES.includes(d?.motor as MotorRadar) ? (d!.motor as MotorRadar) : 'manual';
   }
 
   async definirMotor(motor: MotorRadar) {
-    await this.banco.salvarColeta('_estudio', 'radar-motor', { motor: motor === 'api' ? 'api' : 'computador', em: new Date().toISOString() });
+    await this.banco.salvarColeta('_estudio', 'radar-motor', { motor: MOTORES.includes(motor) ? motor : 'manual', em: new Date().toISOString() });
     return this.situacaoMotor();
   }
 
-  /** O motor escolhido e o que de fato vai rodar agora. */
+  /**
+   * O motor escolhido e o que de fato vai rodar agora: "plano" = quem faz a pesquisa da quinzena
+   * (manual = o comando no chat); "usa" = quem escreve os roteiros e refaz os posts (computador ou API).
+   */
   async situacaoMotor() {
     const [motor, pc] = await Promise.all([this.motor(), this.trabalhos.computador()]);
-    const usa: MotorRadar | null =
-      motor === 'computador' ? (pc.configurado ? 'computador' : this.ia ? 'api' : null) : this.ia ? 'api' : pc.configurado ? 'computador' : null;
-    return { motor, usa, computador: pc, comIa: !!this.ia, modelos: this.ia ? this.modelos : null };
+    const usa: 'computador' | 'api' | null =
+      motor === 'api' ? (this.ia ? 'api' : pc.configurado ? 'computador' : null) : pc.configurado ? 'computador' : this.ia ? 'api' : null;
+    const plano: MotorRadar | null = motor === 'manual' ? 'manual' : usa;
+    return { motor, usa, plano, computador: pc, comIa: !!this.ia, modelos: this.ia ? this.modelos : null };
   }
 
   // ── o cliente para o Claude ────────────────────────────────────────────────
@@ -222,7 +238,10 @@ export class EstudioRadarService {
 
   // ── plano da quinzena ──────────────────────────────────────────────────────
 
-  /** Escreve o plano (API) ou põe o pedido na fila do computador. Devolve o passo para o registro da coleta. */
+  /**
+   * O plano da quinzena: manual (grava o diagnóstico no Drive e a equipe cola o comando no chat), na fila do
+   * computador do estúdio ou pela API. Devolve o passo para o registro da coleta.
+   */
   async gerarPlano(
     customerId: string,
     c: ClienteEstudio,
@@ -230,14 +249,26 @@ export class EstudioRadarService {
     ctx: ContextoCliente,
   ): Promise<{ ok: boolean; texto: string; uso?: UsoIa; modelo?: string }> {
     const m = await this.situacaoMotor();
-    if (m.usa === 'computador') {
+    const [social, plano, presenca] = await Promise.all([this.social(c), this.planoParaNovo(customerId, c), this.presenca(customerId, c)]);
+    const retorno = retornoDe(social);
+    // O que o Claude Code lê em postagens/dados/diagnostico.json: os números, o ritmo, o plano de social media,
+    // o que a equipe disse da pesquisa anterior e o site, as páginas e o Google Meu Negócio.
+    const paraArquivo = { ...diagnostico, ritmo: this.situacaoRitmo(social), plano: planoPlano(plano), retorno, presenca: presenca.dados };
+    if (m.plano === 'manual') {
+      const fonte = this.estudio.arquivos;
+      if (!fonte.podeGravar) {
+        return { ok: false, texto: 'Números prontos, mas o site ainda não grava no Google Drive (Conexões › Conectar Google Drive). Dá para rodar o comando no chat mesmo assim: o Claude lê os números sozinho.' };
+      }
+      await fonte.gravar(`${c.pasta}/postagens/dados/diagnostico.json`, JSON.stringify(paraArquivo, null, 2) + '\n');
+      return { ok: true, texto: `Números e diagnóstico prontos no Drive. Para a pesquisa da quinzena, copie o comando no Radar e cole no chat do Claude Code: ${comandoRadar(c.slug)}` };
+    }
+    if (m.plano === 'computador') {
       try {
         await this.trabalhos.pedir({
           customerId,
           slug: c.slug,
           acao: 'radar',
-          // O ritmo vai junto do diagnóstico (postagens/dados/diagnostico.json, que o Claude Code lê).
-          params: { pasta: `${c.pasta}/postagens`, quinzena: diagnostico.quinzena, diagnostico: { ...diagnostico, ritmo: await this.ritmoDoCliente(c), plano: planoPlano(await this.planoParaNovo(customerId, c)) } },
+          params: { pasta: `${c.pasta}/postagens`, quinzena: diagnostico.quinzena, diagnostico: paraArquivo },
         });
         return {
           ok: true,
@@ -247,22 +278,54 @@ export class EstudioRadarService {
         return { ok: false, texto: `Não deu para pedir o plano ao computador: ${(e as Error).message}` };
       }
     }
-    if (m.usa !== 'api' || !this.ia) {
+    if (m.plano !== 'api' || !this.ia) {
       return { ok: false, texto: 'Sem o computador do estúdio e sem a chave da API do Claude: os números foram atualizados, o plano não.' };
     }
-    const { plano, uso } = await escreverPlano(this.ia, this.modelos, {
+    const { plano: novo, uso } = await escreverPlano(this.ia, this.modelos, {
       hoje: diagnostico.hoje,
       quinzena: diagnostico.quinzena,
       ...ctx,
       diagnostico,
-      plano: await this.planoParaNovo(customerId, c),
+      plano,
+      retorno: textoRetorno(retorno),
+      presenca: presenca.texto,
     });
-    const radar = { ...plano, versao: 2, atualizado: diagnostico.hoje, atualizadoEm: new Date().toISOString(), quinzena: diagnostico.quinzena, origem: 'servidor', modelo: this.modelos.plano };
+    const radar = { ...novo, versao: 2, atualizado: diagnostico.hoje, atualizadoEm: new Date().toISOString(), quinzena: diagnostico.quinzena, origem: 'servidor', modelo: this.modelos.plano };
     const pautas = Array.isArray(radar.roteiros) ? radar.roteiros.length : 0;
     if (!pautas) throw new Error('O plano veio sem pautas.');
     await this.banco.salvarColeta(customerId, 'radar', radar);
     await this.registrarCusto(customerId, 'plano', this.modelos.plano, uso);
     return { ok: true, texto: `Plano da quinzena com ${pautas} pautas (${this.modelos.plano}, US$ ${(uso.custoUsd ?? 0).toFixed(2)}).`, uso, modelo: this.modelos.plano };
+  }
+
+  /**
+   * O site, as páginas monitoradas (28 dias), o Google Meu Negócio e a medição do cliente, para o radar
+   * analisar ("analises" no radar.json). Só números: nada de quem enviou formulário.
+   */
+  private async presenca(customerId: string, c: ClienteEstudio) {
+    const f = c.ficha ?? {};
+    const contas = f.contas ?? {};
+    const [produtos, pags] = await Promise.all([
+      this.estudio.produtosDoCliente(c).catch(() => [] as any[]),
+      this.estudio.paginas(customerId, 28).catch(() => null),
+    ]);
+    const daFicha = (Array.isArray(f.urls) ? f.urls : [])
+      .map((u: any) => (typeof u === 'string' ? u : texto1(u?.url)))
+      .filter((u: string) => /^https?:\/\//i.test(u));
+    const doProduto = (produtos as any[]).flatMap((p) => (p.links ?? []).map((l: any) => `${l.url} (${p.nome})`));
+    const paginas = (pags?.paginas ?? []).map((p) => ({ nome: p.nome, url: p.url, acessos: p.acessos, pessoas: p.pessoas, clicaram: p.clicaram, formularios: p.formularios }));
+    const gmn = /^https?:\/\//i.test(texto1(f.googleMeuNegocio)) ? texto1(f.googleMeuNegocio) : '';
+    const medicao = { ga4: !!texto1(contas.ga4), gtm: !!texto1(contas.gtm), pixelMeta: !!texto1(contas.pixelMeta) };
+    const sim = (b: boolean) => (b ? 'sim' : 'não informado');
+    const texto = [
+      `Site e páginas: ${[...daFicha, ...doProduto].join(' · ') || '(nenhum link na ficha)'}`,
+      paginas.length
+        ? `Páginas medidas (28 dias): ${paginas.map((p) => `${p.nome} ${p.url}: ${p.acessos} acessos, ${p.pessoas} pessoas, ${p.clicaram} clicaram no botão, ${p.formularios} formulários`).join(' | ')}`
+        : 'Páginas medidas: nenhuma (sem o script de medição).',
+      `Google Meu Negócio: ${gmn || 'link não informado'}${texto1(f.endereco) ? ` · endereço: ${texto1(f.endereco)}` : ''}${texto1(f.horario) ? ` · horário: ${texto1(f.horario)}` : ''}`,
+      `Medição: Google Analytics 4 ${sim(medicao.ga4)} · Tag Manager ${sim(medicao.gtm)} · Pixel da Meta ${sim(medicao.pixelMeta)}`,
+    ].join('\n');
+    return { texto, dados: { site: [...daFicha, ...doProduto], paginas, googleMeuNegocio: gmn, medicao } };
   }
 
   /** O plano de social media que o próximo plano da quinzena segue (o da equipe, ou a proposta do radar da vez). */
@@ -398,7 +461,10 @@ export class EstudioRadarService {
     ]);
     let radar = base.radar;
     const chave = radar ? chaveRadar(radar) : '';
-    if (radar && chave && c) {
+    // Calendário recomeçado pela equipe: o plano desta versão fica sem posts até o próximo radar.
+    const recomeco = chave ? await this.recomeco(customerId, chave) : null;
+    if (radar && recomeco) radar = { ...radar, roteiros: [] };
+    if (radar && chave && c && !recomeco) {
       const [doBanco, doDrive, replano] = await Promise.all([
         this.edicoes(customerId, chave),
         this.remendosDoDrive(c.pasta, chave),
@@ -426,8 +492,57 @@ export class EstudioRadarService {
       produtos: (produtos as any[]).map((p) => ({ slug: texto1(p.slug), nome: texto1(p.nome) || texto1(p.slug) })),
       ritmo: this.situacaoRitmo(social),
       plano: this.situacaoPlano(social, radar),
+      /** O que a equipe disse da pesquisa (perfis que quer ou não e achados certos ou errados). */
+      retorno: retornoDe(social),
+      /** A pesquisa da quinzena pelo chat (motor manual): o comando para colar no Claude Code. */
+      comando: c ? comandoRadar(c.slug) : '',
+      recomecado: recomeco,
     };
     return opcoes.cliente ? paraCliente(completo) : completo;
+  }
+
+  /** A equipe recomeçou o calendário deste radar? (null = não; o próximo radar volta a mostrar os posts) */
+  private async recomeco(customerId: string, chave: string): Promise<{ em: string } | null> {
+    const d = (await this.banco.coleta<{ chave: string; em: string }>(customerId, 'radar-recomeco').catch(() => null))?.dados;
+    return d && d.chave === chave ? { em: d.em } : null;
+  }
+
+  /**
+   * Recomeça o calendário: os posts do plano da vez saem do Instagram e do TikTok (para a equipe e para o
+   * cliente) até chegar o próximo radar. Nada é apagado: o radar.json, as edições e as respostas ficam
+   * guardados, e "desfazer" traz tudo de volta.
+   */
+  async recomecar(customerId: string, desfazer = false) {
+    const base: any = await this.estudio.radar(customerId);
+    if (!base?.vinculado) throw new NotFoundException(base?.motivo ?? 'Este cliente não está ligado ao Estúdio.');
+    const chave = base.radar ? chaveRadar(base.radar) : '';
+    if (!chave) throw new NotFoundException('Este cliente ainda não tem plano da quinzena.');
+    if (desfazer) await this.banco.apagarColeta(customerId, 'radar-recomeco');
+    else await this.banco.salvarColeta(customerId, 'radar-recomeco', { chave, em: new Date().toISOString() });
+    return this.radarCompleto(customerId);
+  }
+
+  /**
+   * O que a equipe disse da pesquisa: perfil de referência que quer (entra na lista e fica) ou não quer (sai
+   * e não volta), e achado certo ou errado. Fica em postagens/social.json e vai para o próximo radar.
+   */
+  async salvarRetorno(customerId: string, pedido: PedidoRetorno) {
+    const c = await this.estudio.clienteDo(customerId);
+    if (!c) throw new NotFoundException('Este cliente ainda não está ligado a uma pasta do Estúdio de Criativos.');
+    const fonte = this.estudio.arquivos;
+    if (!fonte.podeGravar) {
+      throw new BadRequestException('O site ainda não pode gravar no Google Drive. Em Conexões, clique em "Conectar Google Drive".');
+    }
+    const arq = `${c.pasta}/postagens/social.json`;
+    const atual = (await this.estudio.lerJson(arq).catch(() => null)) ?? {};
+    let novo: any;
+    try {
+      novo = aplicarRetorno(atual, pedido, new Date().toISOString());
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    await fonte.gravar(arq, JSON.stringify(novo, null, 2) + '\n');
+    return this.radarCompleto(customerId);
   }
 
   private situacaoPlano(social: any, radar: any): SituacaoPlano | null {
@@ -754,6 +869,12 @@ export function paraCliente(completo: any) {
   delete c.custos;
   delete c.automatico;
   delete c.ritmo;
+  delete c.retorno;
+  delete c.comando;
+  delete c.diagnostico;
+  delete c.numerosPerfis;
+  delete c.perfisAcompanhados;
+  delete c.comentarios;
   if (!c.radar) return c;
   if (!c.envio) return { ...c, radar: null, plano: null, respostas: {}, aguardandoEquipe: true };
   // O porquê e a origem da ideia ("padrão do @perfil") são da equipe.
@@ -761,9 +882,12 @@ export function paraCliente(completo: any) {
     .filter((p) => p.status !== 'descartada')
     .map((p) => ({ ...p, porque: '', fonte: '' }));
   const visiveis = new Set(roteiros.map((p) => p.id));
+  // A pesquisa (de onde veio cada ideia) fica no Radar, que é só da equipe: o cliente recebe o plano, o
+  // calendário, os artigos do blog e a análise do site e do Google Meu Negócio.
+  const { relatorio: _r, pesquisa: _p, fontes: _f, concorrentes: _c, perguntas: _q, seguidores: _s, sementes: _m, emAlta: _a, novidades: _n, decisoes: _d, ...plano } = c.radar;
   return {
     ...c,
-    radar: { ...c.radar, roteiros },
+    radar: { ...plano, relatorio: null, pesquisa: [], fontes: [], concorrentes: [], perguntas: [], seguidores: null, sementes: [], emAlta: [], novidades: [], decisoes: [], roteiros },
     respostas: Object.fromEntries(Object.entries(c.respostas ?? {}).filter(([id]) => visiveis.has(id))),
   };
 }

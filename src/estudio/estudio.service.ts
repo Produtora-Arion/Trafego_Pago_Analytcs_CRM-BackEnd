@@ -1035,10 +1035,11 @@ export class EstudioService {
     const urls = (await this.trackedUrls.findAll(customerId)).filter((u) => u.active);
     const paginas = await Promise.all(
       urls.map(async (u) => {
-        const [metricas, funil, formularios] = await Promise.all([
+        const [metricas, funil, formularios, cliques] = await Promise.all([
           this.trackedUrls.getMetrics(u.id, de, ate),
           this.trackedUrls.getFunnel(u.id, de, ate),
           this.trackedUrls.countSubmissions(u.id, de, ate),
+          this.trackedUrls.getClickBreakdown(u.id, de, ate).catch(() => []),
         ]);
         const porDia = new Map(metricas.map((m) => [String(m.date).slice(0, 10), m]));
         const serie: { data: string; acessos: number; pessoas: number }[] = [];
@@ -1056,6 +1057,12 @@ export class EstudioService {
           viramBotao: funil.viewUnique,
           clicaram: funil.clickUnique,
           formularios,
+          // Os botões mais clicados da página (rótulo do botão e quantos cliques; sem dado de pessoa).
+          botoes: cliques
+            .filter((b) => b.label && b.totalClick > 0)
+            .sort((a, b) => b.totalClick - a.totalClick)
+            .slice(0, 8)
+            .map((b) => ({ rotulo: String(b.label).slice(0, 80), cliques: b.totalClick })),
           serie,
         };
       }),

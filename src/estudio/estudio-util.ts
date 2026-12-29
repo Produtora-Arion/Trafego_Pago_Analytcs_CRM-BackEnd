@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { normalizarPlanoSocial, normalizarVisual } from './radar-plano';
+import { normalizarAnalises, normalizarRelatorio } from './radar-relatorio';
 
 /**
  * Convenções do Estúdio de Criativos (o projeto local `Criativos`, cujos arquivos ficam
@@ -412,10 +413,14 @@ export function normalizarRadar(r: any) {
       .slice(0, 8),
     // O que a pesquisa na web achou e onde (Google, notícias, Facebook…), com o link.
     pesquisa: objs(r.pesquisa)
-      .map((x) => ({ onde: texto1(x.onde), achado: texto1(x.achado), link: link(x.link) }))
+      .map((x) => ({ onde: texto1(x.onde), achado: texto1(x.achado), link: link(x.link), busca: texto1(x.busca), porque: texto1(x.porque) }))
       .filter((x) => x.achado)
       .slice(0, 24),
     sementes: textos(r.sementes, 12),
+    /** O relatório da pesquisa: a ideia da quinzena, a base nos dados da empresa e cada passo (onde, o quê, por quê). */
+    relatorio: normalizarRelatorio(r.relatorio),
+    /** O que o radar viu no site e no Google Meu Negócio (aparece nessas telas). */
+    analises: normalizarAnalises(r.analises),
     resumo: texto1(r.resumo),
     concorrentes: objs(r.concorrentes)
       .map((x) => ({

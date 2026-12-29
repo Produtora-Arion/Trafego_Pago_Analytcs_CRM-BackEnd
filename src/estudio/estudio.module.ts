@@ -7,6 +7,7 @@ import { EstudioAppService } from './estudio-app.service';
 import { EstudioBanco } from './estudio-banco';
 import { EstudioColetaService } from './estudio-coleta.service';
 import { EstudioDriveService } from './estudio-drive.service';
+import { EstudioMedicaoService } from './estudio-medicao.service';
 import { EstudioRadarService } from './estudio-radar.service';
 import { EstudioTrabalhosService } from './estudio-trabalhos.service';
 import { AnalisesController, EstudioArquivoController, EstudioController, EstudioPastasController, EstudioRadarMotorController } from './estudio.controller';
@@ -20,6 +21,7 @@ import { EstudioService } from './estudio.service';
   ],
   providers: [
     EstudioService, EstudioBanco, EstudioColetaService, EstudioDriveService, EstudioTrabalhosService, EstudioAppService, EstudioRadarService,
+    EstudioMedicaoService,
   ],
 })
 export class EstudioModule {}
