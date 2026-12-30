@@ -250,6 +250,141 @@ export const MODELOS_ESTUDIO: any[] = [
     ]
   },
   {
+    "id": "para-quem",
+    "nome": "É para quem",
+    "tipo": "imagem",
+    "funil": "Topo e meio",
+    "formatos": [
+      "4x5",
+      "1x1",
+      "9x16"
+    ],
+    "resumo": "Duas colunas: para quem é e para quem ainda não é.",
+    "quando": "Quando chega muita conversa de quem não tem o perfil. É o modelo que mais filtra: a pessoa certa se reconhece e a errada segue em frente. Itens em terceira pessoa (\"quem tem…\").",
+    "estrutura": [
+      "Chapéu",
+      "Título",
+      "Coluna \"É para quem\" com ✓",
+      "Coluna \"Ainda não é para quem\" com ✕",
+      "Rodapé: assinatura e botão"
+    ]
+  },
+  {
+    "id": "so-texto",
+    "nome": "Só texto",
+    "tipo": "imagem",
+    "funil": "Topo",
+    "formatos": [
+      "4x5",
+      "1x1",
+      "9x16"
+    ],
+    "resumo": "Uma frase enorme na cor da marca, sem foto.",
+    "quando": "Para testar ganchos rápido e barato: muda só a frase. Tem cara de post, não de anúncio, e contrasta com as fotos do feed.",
+    "estrutura": [
+      "Chapéu",
+      "A frase, bem grande",
+      "Uma linha de apoio",
+      "Rodapé: assinatura e botão"
+    ]
+  },
+  {
+    "id": "foto-cheia",
+    "nome": "Foto de tela cheia",
+    "tipo": "imagem",
+    "funil": "Topo",
+    "formatos": [
+      "4x5",
+      "1x1",
+      "9x16"
+    ],
+    "resumo": "A foto ocupa a tela inteira, com uma frase curta por cima.",
+    "quando": "Quando a cena conta a história sozinha: a rotina, a profissão, o lugar. É o melhor para testar a mesma frase com públicos diferentes, trocando só a foto. No vertical, use foto com o rosto no alto: o texto fica no meio da tela.",
+    "estrutura": [
+      "Foto na tela inteira (real ou cena ilustrativa)",
+      "Frase curta",
+      "Uma linha de apoio",
+      "Rodapé: assinatura e botão"
+    ]
+  },
+  {
+    "id": "conversa",
+    "nome": "Conversa",
+    "tipo": "imagem",
+    "funil": "Meio e fundo",
+    "formatos": [
+      "4x5",
+      "1x1",
+      "9x16"
+    ],
+    "resumo": "Uma troca de mensagens de exemplo: a dúvida e como a equipe responde.",
+    "quando": "Para levar ao WhatsApp: mostra como é a conversa e tira o medo de chamar. Sempre com o aviso \"conversa ilustrativa\", nunca o print de um cliente nem a imitação do aplicativo.",
+    "estrutura": [
+      "Chapéu",
+      "Título",
+      "3 a 4 mensagens curtas",
+      "Aviso \"conversa ilustrativa\"",
+      "Rodapé: assinatura e botão"
+    ]
+  },
+  {
+    "id": "bilhete",
+    "nome": "Bilhete",
+    "tipo": "imagem",
+    "funil": "Topo",
+    "formatos": [
+      "4x5",
+      "1x1",
+      "9x16"
+    ],
+    "resumo": "Um papel colado com a letra à mão: um recado curto.",
+    "quando": "Para um lembrete ou um conselho com jeito de gente (\"não jogue essa carta fora\"). Quebra o padrão das artes certinhas.",
+    "estrutura": [
+      "O bilhete colado, com letra à mão",
+      "Uma linha de apoio",
+      "Rodapé: assinatura e botão"
+    ]
+  },
+  {
+    "id": "documento",
+    "nome": "Documento marcado",
+    "tipo": "imagem",
+    "funil": "Topo e meio",
+    "formatos": [
+      "4x5",
+      "1x1",
+      "9x16"
+    ],
+    "resumo": "Uma folha com a frase que importa marcada e uma anotação à mão.",
+    "quando": "Para quem tem um papel na mão e não entende: a carta, o laudo, o contrato, a regra. A folha é ilustrativa: sem timbre de órgão, sem dado de ninguém.",
+    "estrutura": [
+      "Título",
+      "Folha com a frase marcada",
+      "Anotação à mão",
+      "Aviso \"documento ilustrativo\"",
+      "Rodapé: assinatura e botão"
+    ]
+  },
+  {
+    "id": "linha-do-tempo",
+    "nome": "Linha do tempo",
+    "tipo": "imagem",
+    "funil": "Meio",
+    "formatos": [
+      "4x5",
+      "1x1",
+      "9x16"
+    ],
+    "resumo": "O caminho em 3 ou 4 momentos, um embaixo do outro.",
+    "quando": "Para mostrar em que ponto a pessoa está e o que vem depois (\"a carta chegou\", \"o prazo começa\"). Prazo só com fonte e validado.",
+    "estrutura": [
+      "Chapéu",
+      "Título",
+      "3 ou 4 momentos (quando e o quê)",
+      "Rodapé: assinatura e botão"
+    ]
+  },
+  {
     "id": "antes-depois",
     "nome": "Antes e depois",
     "tipo": "imagem",

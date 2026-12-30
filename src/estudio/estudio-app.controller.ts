@@ -9,7 +9,7 @@ import { EstudioTrabalhosService } from './estudio-trabalhos.service';
 import { EstudioService } from './estudio.service';
 
 /** Nome do arquivo enviado (cabeçalho x-nome, codificado como no painel local). */
-function nomeEnviado(req: any, padrao: string): string {
+export function nomeEnviado(req: any, padrao: string): string {
   try {
     return decodeURIComponent(String(req.headers['x-nome'] || padrao));
   } catch {
@@ -18,7 +18,7 @@ function nomeEnviado(req: any, padrao: string): string {
 }
 
 /** O envio de arquivo vem cru (application/octet-stream): o corpo é o próprio pedido. */
-function exigirEnvioCru(req: any) {
+export function exigirEnvioCru(req: any) {
   const tipo = String(req.headers['content-type'] ?? '');
   if (/json|urlencoded|multipart/i.test(tipo)) {
     throw new HttpException({ erro: 'Envie o arquivo como application/octet-stream.', message: 'Envie o arquivo como application/octet-stream.' }, 415);
