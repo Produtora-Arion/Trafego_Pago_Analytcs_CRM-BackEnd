@@ -14,6 +14,12 @@ export interface EntradaEstudio {
   tamanho: number;
 }
 
+/** Até onde um envio em pedaços chegou. */
+export interface AndamentoEnvio {
+  recebido: number;
+  pronto: boolean;
+}
+
 /** Um arquivo aberto para enviar ao navegador (com faixa de bytes, para vídeos). */
 export interface ArquivoAberto {
   corpo: Readable;
@@ -47,6 +53,10 @@ export interface FonteEstudio {
   gravar(rel: string, dados: Buffer | string): Promise<void>;
   /** Cria um arquivo a partir de um envio do navegador (sem guardar tudo na memória). */
   gravarEnvio(rel: string, corpo: Readable): Promise<void>;
+  /** Começa o envio em pedaços de um arquivo grande (gravação do cliente) e devolve a sessão, que continuarEnvio recebe. */
+  iniciarEnvio(rel: string, tamanho: number): Promise<string>;
+  /** Manda um pedaço a partir de `inicio`; sem dados, só diz até onde chegou. Erro com status 410 = a sessão venceu. */
+  continuarEnvio(sessao: string, rel: string, inicio: number, tamanho: number, dados: Buffer): Promise<AndamentoEnvio>;
   criarPasta(rel: string): Promise<void>;
   /** Move ou renomeia um arquivo ou pasta; a pasta de destino é criada se faltar. */
   mover(de: string, para: string): Promise<void>;
@@ -101,6 +111,8 @@ export class FonteNenhuma implements FonteEstudio {
   async abrir() { return null; }
   async gravar(): Promise<void> { throw semGravacao(); }
   async gravarEnvio(): Promise<void> { throw semGravacao(); }
+  async iniciarEnvio(): Promise<string> { throw semGravacao(); }
+  async continuarEnvio(): Promise<AndamentoEnvio> { throw semGravacao(); }
   async criarPasta(): Promise<void> { throw semGravacao(); }
   async mover(): Promise<void> { throw semGravacao(); }
   async copiar(): Promise<void> { throw semGravacao(); }
@@ -185,6 +197,25 @@ export class FonteLocal implements FonteEstudio {
     await fsp.writeFile(abs, Buffer.concat(partes));
   }
 
+  async iniciarEnvio(rel: string) {
+    const parcial = `${this.abs(rel)}.parte`;
+    await fsp.mkdir(path.dirname(parcial), { recursive: true });
+    await fsp.writeFile(parcial, '');
+    return 'local';
+  }
+
+  async continuarEnvio(_sessao: string, rel: string, inicio: number, tamanho: number, dados: Buffer): Promise<AndamentoEnvio> {
+    const parcial = `${this.abs(rel)}.parte`;
+    const atual = (await fsp.stat(parcial).catch(() => null))?.size;
+    if (atual == null) throw Object.assign(new Error('Envio não encontrado'), { status: 410 });
+    // Pedaço fora do lugar: não grava e diz de onde continuar (o Drive faz igual).
+    if (!dados.length || inicio !== atual) return { recebido: atual, pronto: false };
+    await fsp.appendFile(parcial, dados);
+    if (atual + dados.length < tamanho) return { recebido: atual + dados.length, pronto: false };
+    await fsp.rename(parcial, this.abs(rel));
+    return { recebido: tamanho, pronto: true };
+  }
+
   async criarPasta(rel: string) {
     await fsp.mkdir(this.abs(rel), { recursive: true });
   }
@@ -218,6 +249,7 @@ export class FonteLocal implements FonteEstudio {
 const MIME_PASTA = 'application/vnd.google-apps.folder';
 const TTL_PASTA_MS = 60_000;
 const LIMITE_CACHE_ARQUIVO = 2 * 1024 * 1024;
+const URL_ENVIO = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id';
 
 type ItemDrive = EntradaEstudio & { id: string; md5: string | null };
 
@@ -237,7 +269,7 @@ export class FonteDrive implements FonteEstudio {
    * @param auth  conta de serviço (só leitura) ou o login OAuth da conta dona da pasta (lê e grava)
    * @param podeGravar  true só com o login OAuth
    */
-  constructor(auth: any, private readonly raizId: string, readonly podeGravar = false) {
+  constructor(private readonly auth: any, private readonly raizId: string, readonly podeGravar = false) {
     this.drive = google.drive({ version: 'v3', auth });
   }
 
@@ -406,6 +438,55 @@ export class FonteDrive implements FonteEstudio {
     this.esquecer(pasta.id);
   }
 
+  private async autorizacao(): Promise<string> {
+    const { token } = await this.auth.getAccessToken();
+    if (!token) throw new Error('O login do Google Drive não devolveu acesso.');
+    return `Bearer ${token}`;
+  }
+
+  /** Envio "resumable" do Google: a sessão é um endereço que só serve para criar este arquivo. */
+  async iniciarEnvio(rel: string, tamanho: number) {
+    this.exigirGravacao();
+    const { mae, nome } = this.separar(rel);
+    const pasta = await this.garantirPasta(mae);
+    const r = await fetch(URL_ENVIO, {
+      method: 'POST',
+      headers: {
+        Authorization: await this.autorizacao(),
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Length': String(tamanho),
+      },
+      body: JSON.stringify({ name: nome, parents: [pasta.id] }),
+    });
+    const sessao = r.headers.get('location');
+    if (!r.ok || !sessao) throw new Error(`O Google respondeu ${r.status} ao começar o envio.`);
+    return sessao;
+  }
+
+  async continuarEnvio(sessao: string, rel: string, inicio: number, tamanho: number, dados: Buffer): Promise<AndamentoEnvio> {
+    this.exigirGravacao();
+    const r = await fetch(sessao, {
+      method: 'PUT',
+      // 308 aqui quer dizer "falta mandar o resto", não é um redirecionamento.
+      redirect: 'manual',
+      headers: {
+        Authorization: await this.autorizacao(),
+        'Content-Range': dados.length ? `bytes ${inicio}-${inicio + dados.length - 1}/${tamanho}` : `bytes */${tamanho}`,
+      },
+      body: dados.length ? new Uint8Array(dados) : undefined,
+    });
+    if (r.status === 200 || r.status === 201) {
+      const pasta = await this.resolver(this.separar(rel).mae);
+      if (pasta) this.esquecer(pasta.id);
+      return { recebido: tamanho, pronto: true };
+    }
+    if (r.status === 308) {
+      const ate = /bytes=0-(\d+)/.exec(r.headers.get('range') ?? '')?.[1];
+      return { recebido: ate ? Number(ate) + 1 : 0, pronto: false };
+    }
+    throw Object.assign(new Error(`O Google respondeu ${r.status} no envio.`), { status: r.status === 404 || r.status === 410 ? 410 : 503 });
+  }
+
   async criarPasta(rel: string) {
     this.exigirGravacao();
     await this.garantirPasta(rel);
@@ -485,6 +566,10 @@ export class FonteDinamica implements FonteEstudio {
   abrir(rel: string, faixa?: string) { return this.atual.abrir(rel, faixa); }
   gravar(rel: string, dados: Buffer | string) { return this.atual.gravar(rel, dados); }
   gravarEnvio(rel: string, corpo: Readable) { return this.atual.gravarEnvio(rel, corpo); }
+  iniciarEnvio(rel: string, tamanho: number) { return this.atual.iniciarEnvio(rel, tamanho); }
+  continuarEnvio(sessao: string, rel: string, inicio: number, tamanho: number, dados: Buffer) {
+    return this.atual.continuarEnvio(sessao, rel, inicio, tamanho, dados);
+  }
   criarPasta(rel: string) { return this.atual.criarPasta(rel); }
   mover(de: string, para: string) { return this.atual.mover(de, para); }
   copiar(de: string, para: string) { return this.atual.copiar(de, para); }

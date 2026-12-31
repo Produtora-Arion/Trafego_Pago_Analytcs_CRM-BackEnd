@@ -1,4 +1,4 @@
-import { IsBoolean, IsIn, IsObject, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
 
 /** Avaliação de uma peça (criativo), de uma postagem ou de uma pauta do radar. */
 export class AvaliarDto {
@@ -22,6 +22,39 @@ export class AvaliarDto {
   @IsString()
   @MaxLength(2000)
   comentario?: string;
+}
+
+/** A gravação bruta de um vídeo de anúncio: a peça (semana e item, como na avaliação) e o arquivo que vai ser enviado. */
+export class GravacaoDto {
+  @IsString()
+  @MaxLength(80)
+  semana: string;
+
+  @IsString()
+  @MaxLength(200)
+  item: string;
+
+  @IsString()
+  @MaxLength(300)
+  nome: string;
+
+  @IsInt()
+  @Min(1)
+  tamanho: number;
+}
+
+export class TirarGravacaoDto {
+  @IsString()
+  @MaxLength(80)
+  semana: string;
+
+  @IsString()
+  @MaxLength(200)
+  item: string;
+
+  @IsString()
+  @MaxLength(200)
+  arquivo: string;
 }
 
 /** Liga o cliente do painel a uma pasta do Estúdio (slug vazio desliga). */

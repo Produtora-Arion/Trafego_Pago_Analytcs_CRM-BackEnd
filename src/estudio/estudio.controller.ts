@@ -3,12 +3,13 @@ import { Throttle } from '@nestjs/throttler';
 import { AdminOnlyGuard, AuthUser, SupabaseAuthGuard } from '../auth/supabase-auth.guard';
 import { EstudioColetaService } from './estudio-coleta.service';
 import { exigirEnvioCru, nomeEnviado } from './estudio-app.controller';
+import { EstudioGravacoesService } from './estudio-gravacoes.service';
 import { EstudioIdeiasService } from './estudio-ideias.service';
 import { EstudioMedicaoService } from './estudio-medicao.service';
 import { EstudioRadarService } from './estudio-radar.service';
 import {
-  AnuncioIdeiaDto, AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, EscolhaIdeiaDto, MedicaoNotasDto, MotorRadarDto, PlanoSocialDto, RecomecarRadarDto,
-  RetornoRadarDto, RitmoRadarDto, RoteiroPautaDto, VinculoDto,
+  AnuncioIdeiaDto, AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, EscolhaIdeiaDto, GravacaoDto, MedicaoNotasDto, MotorRadarDto, PlanoSocialDto, RecomecarRadarDto,
+  RetornoRadarDto, RitmoRadarDto, RoteiroPautaDto, TirarGravacaoDto, VinculoDto,
 } from './estudio.dto';
 import { PedidoRetorno } from './radar-relatorio';
 import { EstudioService } from './estudio.service';
@@ -32,7 +33,7 @@ function tenant(req: any, pedido: string): string {
  * - o plano da quinzena que a equipe enviou a ele (GET radar: só o plano e o calendário, sem a pesquisa)
  *   e a resposta a cada pauta (POST avaliacoes com tipo "pauta");
  * - os criativos (anúncios) das semanas que a equipe enviou a ele (GET criativos) e a resposta a cada peça
- *   (POST avaliacoes com tipo "criativo").
+ *   (POST avaliacoes com tipo "criativo"); nos vídeos, também o roteiro e o envio da gravação bruta (criativos/gravacoes).
  * O resto continua só da equipe. Para liberar outra tela ao cliente, tire o AdminOnlyGuard da rota e
  * acrescente a tela em src/components/painel/acesso.ts (frontend).
  */
@@ -45,6 +46,7 @@ export class EstudioController {
     private readonly radarSvc: EstudioRadarService,
     private readonly medicaoSvc: EstudioMedicaoService,
     private readonly ideiasSvc: EstudioIdeiasService,
+    private readonly gravacoesSvc: EstudioGravacoesService,
   ) {}
 
   /** Dados da empresa. O cliente recebe a ficha e os produtos, sem as contagens de respostas da equipe. */
@@ -73,6 +75,27 @@ export class EstudioController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   enviarCriativos(@Param('customerId') customerId: string, @Body() dto: EnvioCriativosDto) {
     return this.estudio.enviarCriativos(customerId, dto.semana, dto.enviar);
+  }
+
+  /** O cliente (ou a equipe, com o arquivo que recebeu por fora) começa a mandar a gravação bruta de um vídeo. */
+  @Post(':customerId/criativos/gravacoes')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  iniciarGravacao(@Param('customerId') customerId: string, @Body() dto: GravacaoDto, @Req() req: any) {
+    return this.gravacoesSvc.iniciar(tenant(req, customerId), dto, isAdmin(req));
+  }
+
+  /** Um pedaço da gravação (corpo cru). Com inicio=-1 e sem corpo, diz até onde o envio chegou. */
+  @Put(':customerId/criativos/gravacoes/pedaco')
+  @Throttle({ default: { limit: 300, ttl: 60000 } })
+  pedacoGravacao(@Param('customerId') customerId: string, @Query('inicio') inicio: string, @Req() req: any) {
+    exigirEnvioCru(req);
+    return this.gravacoesSvc.pedaco(tenant(req, customerId), String(req.headers['x-envio'] ?? ''), Number(inicio), req);
+  }
+
+  @Delete(':customerId/criativos/gravacoes')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  tirarGravacao(@Param('customerId') customerId: string, @Body() dto: TirarGravacaoDto, @Req() req: any) {
+    return this.gravacoesSvc.tirar(tenant(req, customerId), dto, isAdmin(req));
   }
 
   @Get(':customerId/postagens')
