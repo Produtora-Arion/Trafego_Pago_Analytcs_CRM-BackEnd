@@ -4,6 +4,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { TrackedUrlsService } from '../tracked-urls/tracked-urls.service';
 import { AvaliacaoSalva, EstudioBanco, StatusAvaliacao, TipoAvaliado } from './estudio-banco';
 import { ArquivoAberto, criarFonte, FonteDinamica, FonteEstudio, segmentos } from './estudio-fonte';
+import { ehAudio, gravacaoDoArquivo, impressaoRoteiro, lerRoteiros, PASTA_GRAVACOES, RoteiroVideo } from './estudio-roteiros';
 import {
   FORMATOS, PASTA_SEMANA, SIGLA, SLUG, STATUS_PRODUTO, TIPOS_POST,
   arrobaRede, chaveRadar, codigoPeca, coletaAutomaticaLigada, diasAntes, diasDesde, hojeBrasil, impressao, itemDaPeca,
@@ -27,6 +28,13 @@ export interface AvaliacaoPublica {
   desatualizada: boolean;
 }
 
+/** Um vídeo de anúncio da semana: o roteiro para o cliente gravar e as gravações que ele já mandou. */
+export interface VideoPublico {
+  /** null = a peça é um vídeo, mas o roteiros.md da semana não tem o bloco dela. */
+  roteiro: RoteiroVideo | null;
+  gravacoes: { arquivo: string; nome: string; audio: boolean; tamanho: number; em: string; url: string }[];
+}
+
 type Contexto =
   | { ok: true; c: ClienteEstudio }
   | { ok: false; codigo: 'sem-fonte' | 'sem-vinculo' | 'erro'; motivo: string };
@@ -45,7 +53,8 @@ const TIPO_IMAGEM: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg
  */
 const TIPO_ARQUIVO: Record<string, string> = {
   ...TIPO_IMAGEM, gif: 'image/gif', avif: 'image/avif', svg: 'image/svg+xml', pdf: 'application/pdf',
-  mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+  m4a: 'audio/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg',
 };
 /** Acima disto o arquivo vai em partes (não passa inteiro pela memória do servidor). */
 const LIMITE_INTEIRO = 4 * 1024 * 1024;
@@ -480,6 +489,11 @@ export class EstudioService {
     ]);
     const sigla = SIGLA.test(status?.sigla ?? '') ? status.sigla : '';
     const aprovados = new Set((Array.isArray(aprovadosBruto) ? aprovadosBruto : []).map(String));
+    const [roteirosMd, arquivosGravados] = await Promise.all([
+      itens.some((e) => e.nome === 'roteiros.md') ? this.fonte.lerTexto(`${info.rel}/roteiros.md`) : null,
+      itens.some((e) => e.pasta && e.nome === PASTA_GRAVACOES) ? this.fonte.listar(`${info.rel}/${PASTA_GRAVACOES}`) : [],
+    ]);
+    const roteiros = lerRoteiros(roteirosMd);
     const subpastas = itens.filter((e) => e.pasta && /^png/i.test(e.nome));
     const listas = await Promise.all(
       subpastas.map(async (sub) =>
@@ -496,8 +510,14 @@ export class EstudioService {
       if (!arquivosDoItem.has(item)) arquivosDoItem.set(item, []);
       arquivosDoItem.get(item)!.push([f.nome, Math.round(f.modificado)]);
     }
+    const videos = this.itensDeVideo([...arquivosDoItem.keys()], roteiros);
     const versoes: Record<string, string> = {};
-    for (const [item, arqs] of arquivosDoItem) versoes[item] = impressao(arqs.sort((a, b) => a[0].localeCompare(b[0])));
+    for (const [item, arqs] of arquivosDoItem) {
+      arqs.sort((a, b) => a[0].localeCompare(b[0]));
+      // No vídeo, o cliente aprova o roteiro: se ele mudar (ou chegar depois), é uma versão nova.
+      const roteiro = roteiros.get(videos.get(item) ?? '');
+      versoes[item] = impressao(roteiro ? [arqs, impressaoRoteiro(roteiro)] : arqs);
+    }
 
     const pecas = todas
       .map(({ sub, f }) => {
@@ -533,6 +553,29 @@ export class EstudioService {
       const a = this.publica(avaliacoes.get(`${chave}|${item}`), versoes[item] ?? '');
       if (a) avaliacoesSemana[item] = a;
     }
+    const videosSemana: Record<string, VideoPublico> = {};
+    for (const item of new Set(pecas.map((p) => p.item))) {
+      const conceito = videos.get(item);
+      if (!conceito) continue;
+      videosSemana[item] = {
+        roteiro: roteiros.get(conceito) ?? null,
+        gravacoes: arquivosGravados
+          .filter((f) => !f.pasta && gravacaoDoArquivo(f.nome)?.conceito === conceito)
+          .sort((a, b) => b.modificado - a.modificado)
+          .map((f) => ({
+            arquivo: f.nome,
+            nome: gravacaoDoArquivo(f.nome)!.nome,
+            audio: ehAudio(f.nome),
+            tamanho: f.tamanho,
+            em: new Date(f.modificado).toISOString(),
+            url: this.urlArquivo(customerId, `${info.rel}/${PASTA_GRAVACOES}/${f.nome}`, f.modificado),
+          })),
+      };
+    }
+    // Só para a equipe: a pasta das gravações no Drive, para baixar e editar.
+    const pastaGravacoes = !soAprovados && Object.values(videosSemana).some((v) => v.gravacoes.length)
+      ? await this.fonte.linkPasta(`${info.rel}/${PASTA_GRAVACOES}`).catch(() => null)
+      : null;
     const total = todas.filter(({ sub }) => sub === 'png').length;
     const nAprovados = [...aprovados].filter((id) => todas.some(({ sub, f }) => `${sub}/${f.nome}` === id)).length;
     const temConceitos = itens.some((e) => e.nome === 'conceitos.md');
@@ -553,7 +596,48 @@ export class EstudioService {
       enviadaEm,
       pecas,
       avaliacoes: avaliacoesSemana,
+      videos: videosSemana,
+      pastaGravacoes,
       _versoes: versoes,
+      _videos: videos,
+    };
+  }
+
+  /**
+   * Quais peças da semana são vídeos (a peça é a capa) e o conceito de cada uma: as do modelo "video"
+   * (c1f-video) e, no conceito que tem roteiro e nenhuma capa com esse nome, a primeira peça dele.
+   */
+  private itensDeVideo(itens: string[], roteiros: Map<string, RoteiroVideo>): Map<string, string> {
+    const r = new Map<string, string>();
+    const principais = itens
+      .map((item) => ({ item, m: /^png\/c(\d+)([a-z])?(?=-|$)(.*)$/i.exec(item) }))
+      .filter((x) => x.m)
+      .map(({ item, m }) => ({ item, conceito: `C${m![1]}${(m![2] ?? '').toUpperCase()}`, video: /-video(-|$)/i.test(m![3]) }));
+    for (const p of principais) if (p.video) r.set(p.item, p.conceito);
+    const comCapa = new Set(r.values());
+    for (const conceito of roteiros.keys()) {
+      if (comCapa.has(conceito)) continue;
+      const primeira = principais.find((p) => p.conceito === conceito);
+      if (primeira) r.set(primeira.item, conceito);
+    }
+    return r;
+  }
+
+  /** Um vídeo de uma semana, para receber ou tirar gravações: a pasta da semana, o conceito e se o cliente já vê. */
+  async videoDaSemana(customerId: string, semana: string, item: string) {
+    const ctx = await this.contexto(customerId);
+    if (ctx.ok === false) throw new NotFoundException(ctx.motivo);
+    const [semanas, envios] = await Promise.all([this.listarSemanasCriativos(ctx.c), this.enviosCriativos(customerId)]);
+    const info = semanas.find((s) => chaveSemanaCriativos(s) === semana);
+    if (!info) throw new NotFoundException('Semana não encontrada.');
+    const sem = await this.semanaCriativos(customerId, info, false, new Map(), envios);
+    const conceito = sem._videos.get(item);
+    if (!conceito) throw new NotFoundException('Vídeo não encontrado nesta semana.');
+    return {
+      pasta: info.rel,
+      conceito,
+      liberada: sem.pecas.some((p) => p.item === item && p.liberada),
+      roteiro: sem.videos[item]?.roteiro ?? null,
     };
   }
 
@@ -577,7 +661,7 @@ export class EstudioService {
         soAprovados,
         produtos: produtos.map(({ slug, nome, sigla, status, statusRotulo }) => ({ slug, nome, sigla, status, statusRotulo })),
         // O cliente não vê as semanas que ainda não foram enviadas a ele (nem as em produção).
-        semanas: lidas.filter((s) => !soAprovados || s.pecas.length).map(({ _versoes, ...s }) => s),
+        semanas: lidas.filter((s) => !soAprovados || s.pecas.length).map(({ _versoes, _videos, ...s }) => s),
         maisSemanas: soAprovados ? 0 : Math.max(0, semanas.length - SEMANAS_CRIATIVOS),
       };
     } catch (e) {

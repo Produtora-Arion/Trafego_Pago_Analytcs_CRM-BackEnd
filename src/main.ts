@@ -40,8 +40,8 @@ async function bootstrap() {
       origin: (origin, cb) => cb(null, !origin || allowed.includes(origin)),
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      // x-nome: nome do arquivo enviado pelo Estúdio de Criativos do site (envio cru).
-      allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-nome'],
+      // x-nome: nome do arquivo enviado pelo Estúdio de Criativos do site (envio cru); x-envio: o código do envio em pedaços.
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-nome', 'x-envio'],
     });
 
     const port = process.env.PORT || 3001;
