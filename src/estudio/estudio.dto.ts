@@ -1,4 +1,4 @@
-import { IsBoolean, IsIn, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsObject, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
 /** Avaliação de uma peça (criativo), de uma postagem ou de uma pauta do radar. */
 export class AvaliarDto {
@@ -131,6 +131,49 @@ export class MedicaoNotasDto {
   @IsString()
   @MaxLength(3000)
   eventos?: string;
+}
+
+/** Quero / não quero de uma ideia de criativo (null desfaz). */
+export class EscolhaIdeiaDto {
+  /** A data da rodada que a tela mostrava. */
+  @IsString()
+  @MaxLength(40)
+  rodada: string;
+
+  @Matches(/^I\d{1,2}$/)
+  id: string;
+
+  @IsOptional()
+  @IsIn(['quero', 'nao', null])
+  valor?: 'quero' | 'nao' | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  nota?: string;
+}
+
+/** Um anúncio da Biblioteca da Meta (ou de outro lugar) que a equipe guarda como referência. */
+export class AnuncioIdeiaDto {
+  @IsString()
+  @MaxLength(120)
+  anunciante: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1500)
+  link?: string;
+
+  /** "Veiculação iniciada em" (AAAA-MM-DD). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(10)
+  desde?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(600)
+  nota?: string;
 }
 
 /** Ritmo do plano de conteúdo do cliente: completo (o de sempre) ou começo leve. */

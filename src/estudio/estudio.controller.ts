@@ -1,11 +1,13 @@
-import { Body, Controller, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AdminOnlyGuard, AuthUser, SupabaseAuthGuard } from '../auth/supabase-auth.guard';
 import { EstudioColetaService } from './estudio-coleta.service';
+import { exigirEnvioCru, nomeEnviado } from './estudio-app.controller';
+import { EstudioIdeiasService } from './estudio-ideias.service';
 import { EstudioMedicaoService } from './estudio-medicao.service';
 import { EstudioRadarService } from './estudio-radar.service';
 import {
-  AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, MedicaoNotasDto, MotorRadarDto, PlanoSocialDto, RecomecarRadarDto,
+  AnuncioIdeiaDto, AvaliarDto, EditarPautaDto, EnvioCriativosDto, EnvioRadarDto, EscolhaIdeiaDto, MedicaoNotasDto, MotorRadarDto, PlanoSocialDto, RecomecarRadarDto,
   RetornoRadarDto, RitmoRadarDto, RoteiroPautaDto, VinculoDto,
 } from './estudio.dto';
 import { PedidoRetorno } from './radar-relatorio';
@@ -42,6 +44,7 @@ export class EstudioController {
     private readonly coleta: EstudioColetaService,
     private readonly radarSvc: EstudioRadarService,
     private readonly medicaoSvc: EstudioMedicaoService,
+    private readonly ideiasSvc: EstudioIdeiasService,
   ) {}
 
   /** Dados da empresa. O cliente recebe a ficha e os produtos, sem as contagens de respostas da equipe. */
@@ -166,6 +169,43 @@ export class EstudioController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   salvarMedicao(@Param('customerId') customerId: string, @Body() dto: MedicaoNotasDto) {
     return this.medicaoSvc.salvarNotas(customerId, dto);
+  }
+
+  /** Ideias de criativos de anúncio da rodada da vez, anúncios guardados e buscas prontas da biblioteca (só a equipe). */
+  @Get(':customerId/ideias')
+  @UseGuards(AdminOnlyGuard)
+  ideias(@Param('customerId') customerId: string) {
+    return this.ideiasSvc.ideias(customerId);
+  }
+
+  @Put(':customerId/ideias/escolha')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  escolherIdeia(@Param('customerId') customerId: string, @Body() dto: EscolhaIdeiaDto) {
+    return this.ideiasSvc.escolher(customerId, dto);
+  }
+
+  @Post(':customerId/ideias/anuncios')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  guardarAnuncio(@Param('customerId') customerId: string, @Body() dto: AnuncioIdeiaDto) {
+    return this.ideiasSvc.guardarAnuncio(customerId, dto);
+  }
+
+  /** O print do anúncio: envio cru (application/octet-stream), com o nome do arquivo em x-nome. */
+  @Post(':customerId/ideias/anuncios/:id/print')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  printDoAnuncio(@Param('customerId') customerId: string, @Param('id') id: string, @Req() req: any) {
+    exigirEnvioCru(req);
+    return this.ideiasSvc.receberPrint(customerId, id, nomeEnviado(req, 'print.png'), req);
+  }
+
+  @Delete(':customerId/ideias/anuncios/:id')
+  @UseGuards(AdminOnlyGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  tirarAnuncio(@Param('customerId') customerId: string, @Param('id') id: string) {
+    return this.ideiasSvc.tirarAnuncio(customerId, id);
   }
 
   /** Ritmo do plano deste cliente: completo (o de sempre) ou começo leve. Vale a partir do próximo plano. */
